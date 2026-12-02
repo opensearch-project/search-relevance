@@ -15,7 +15,7 @@ Inspired from [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - Add SPDX license header checker and missing headers ([#574](https://github.com/opensearch-project/search-relevance/pull/574))
 - Attach a normalization search pipeline to the `hybrid_query_1` search configuration in `demo.sh` so evaluations using it no longer produce NDCG values above 1 from repeated unnormalized hybrid hits ([#639](https://github.com/opensearch-project/search-relevance/pull/639))
 - Rescale the ESCI demo judgments (`esci_us_judgments.json`) from 0/1/10/100 to a graded 0–3 scale so DCG@K no longer overflows and demo experiments evaluate every query ([#640](https://github.com/opensearch-project/search-relevance/pull/640))
-- Use the ESCI query set and judgments for the `demo.sh` POINTWISE experiment and name it "Demo Search Evaluation w/ ESCI" ([#674](https://github.com/opensearch-project/search-relevance/pull/674))
+- Use the ESCI query set and judgments for the `demo.sh` POINTWISE experiment and name it "Demo Search Evaluation w/ ESCI", and name the PAIRWISE experiment "Demo Query Set Comparison" ([#674](https://github.com/opensearch-project/search-relevance/pull/674))
 - Use the ESCI query set and judgments for the `demo_hybrid_optimizer.sh` experiment, and fix the script silently dropping most of the `ecommerce` catalog and continuing after a failed model deployment ([#674](https://github.com/opensearch-project/search-relevance/pull/674))
 
 ### Documentation
