@@ -341,9 +341,10 @@ echo "Create POINTWISE Experiment"
 exe curl -s -X PUT "$OPENSEARCH_URL/_plugins/_search_relevance/experiments" \
 -H "Content-type: application/json" \
 -d"{
-   	\"querySetId\": \"$QUERY_SET_MANUAL\",
+   	\"name\": \"Demo Search Evaluation w/ ESCI\",
+   	\"querySetId\": \"$QUERY_SET_ESCI\",
    	\"searchConfigurationList\": [\"$SC_BASELINE\"],
-    \"judgmentList\": [\"$IMPORTED_JUDGMENT_LIST_ID\"],
+    \"judgmentList\": [\"$ESCI_JUDGMENT_LIST_ID\"],
    	\"size\": 8,
    	\"type\": \"POINTWISE_EVALUATION\"
    }"
