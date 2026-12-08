@@ -13,6 +13,7 @@ import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.opensearch.searchrelevance.indices.SearchRelevanceIndices.EXPERIMENT;
 import static org.opensearch.searchrelevance.indices.SearchRelevanceIndices.JUDGMENT;
 import static org.opensearch.searchrelevance.indices.SearchRelevanceIndices.QUERY_SET;
 import static org.opensearch.searchrelevance.indices.SearchRelevanceIndices.SEARCH_CONFIGURATION;
@@ -20,6 +21,7 @@ import static org.opensearch.searchrelevance.indices.SearchRelevanceIndices.SEAR
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.search.builder.SearchSourceBuilder;
+import org.opensearch.searchrelevance.indices.SearchFailureStatus;
 import org.opensearch.searchrelevance.indices.SearchRelevanceIndicesManager;
 import org.opensearch.test.OpenSearchTestCase;
 
@@ -50,5 +52,16 @@ public class CallerSearchDaoTests extends OpenSearchTestCase {
         new SearchConfigurationDao(manager).searchSearchConfigurationAsCaller(source, listener);
         verify(manager).searchAsCaller(same(source), eq(SEARCH_CONFIGURATION), same(listener));
         verify(manager, never()).listDocsBySearchRequest(any(), any(), any());
+    }
+
+    /** The experiment search runs as the plugin, and keeps the status of an error in the caller's checked search. */
+    public void testTheCheckedExperimentSearchKeepsTheCallersErrors() {
+        new ExperimentDao(manager).searchExperimentWithCheckedSource(source, listener);
+        verify(manager).listDocsBySearchRequest(
+            same(source),
+            eq(EXPERIMENT),
+            eq(SearchFailureStatus.CHECKED_CALLER_SEARCH),
+            same(listener)
+        );
     }
 }

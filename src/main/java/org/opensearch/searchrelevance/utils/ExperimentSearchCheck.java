@@ -7,10 +7,19 @@
  */
 package org.opensearch.searchrelevance.utils;
 
+import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 
+import org.opensearch.common.xcontent.XContentFactory;
+import org.opensearch.common.xcontent.XContentHelper;
+import org.opensearch.core.common.bytes.BytesReference;
+import org.opensearch.core.xcontent.MediaTypeRegistry;
+import org.opensearch.core.xcontent.ToXContent;
+import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.ConstantScoreQueryBuilder;
 import org.opensearch.index.query.DisMaxQueryBuilder;
@@ -60,6 +69,12 @@ public final class ExperimentSearchCheck {
         SimpleQueryStringBuilder.class
     );
 
+    /** Top-level source fields the experiment search accepts, as the source writes them. */
+    static final Set<String> ACCEPTED_FIELDS = Set.of("query", "from", "size", "sort", "_source", "track_total_hits", "timeout");
+
+    /** The accepted fields as a sorted, comma-separated list, for messages. */
+    public static final String ACCEPTED_FIELDS_TEXT = String.join(", ", new TreeSet<>(ACCEPTED_FIELDS));
+
     private ExperimentSearchCheck() {}
 
     /**
@@ -72,9 +87,9 @@ public final class ExperimentSearchCheck {
         if (source == null) {
             return Optional.empty();
         }
-        // equals() does not compare an inline search pipeline, so it is checked on its own.
-        if (source.searchPipelineSource() != null) {
-            return Optional.of("search_pipeline");
+        Optional<String> refusedField = refusedField(source);
+        if (refusedField.isPresent()) {
+            return refusedField;
         }
         if (source.sorts() != null) {
             for (SortBuilder<?> sort : source.sorts()) {
@@ -83,43 +98,25 @@ public final class ExperimentSearchCheck {
                 }
             }
         }
-        if (source.query() != null) {
-            Optional<String> refusedQuery = refusedQuery(source.query());
-            if (refusedQuery.isPresent()) {
-                return refusedQuery;
-            }
-        }
-        if (onlyAcceptedFields(source).equals(source) == false) {
-            return Optional.of("a source field other than query, from, size, sort, _source, track_total_hits and timeout");
-        }
-        return Optional.empty();
+        return source.query() == null ? Optional.empty() : refusedQuery(source.query());
     }
 
-    /** Copies the accepted fields only; the copy equals the source exactly when nothing else is set. */
-    private static SearchSourceBuilder onlyAcceptedFields(SearchSourceBuilder source) {
-        SearchSourceBuilder copy = new SearchSourceBuilder();
-        if (source.query() != null) {
-            copy.query(source.query());
+    /**
+     * Names the first top-level field outside the allowlist. The source is read back from its own XContent, which
+     * writes every part that is set, so a field added to the source later is refused until it is reviewed here.
+     */
+    private static Optional<String> refusedField(SearchSourceBuilder source) {
+        Map<String, Object> fields;
+        try (XContentBuilder builder = XContentFactory.jsonBuilder()) {
+            source.toXContent(builder, ToXContent.EMPTY_PARAMS);
+            fields = XContentHelper.convertToMap(BytesReference.bytes(builder), false, MediaTypeRegistry.JSON).v2();
+        } catch (IOException | RuntimeException e) {
+            return Optional.of("a source that cannot be read back");
         }
-        if (source.from() >= 0) {
-            copy.from(source.from());
-        }
-        if (source.size() >= 0) {
-            copy.size(source.size());
-        }
-        if (source.sorts() != null) {
-            source.sorts().forEach(copy::sort);
-        }
-        if (source.fetchSource() != null) {
-            copy.fetchSource(source.fetchSource());
-        }
-        if (source.trackTotalHitsUpTo() != null) {
-            copy.trackTotalHitsUpTo(source.trackTotalHitsUpTo());
-        }
-        if (source.timeout() != null) {
-            copy.timeout(source.timeout());
-        }
-        return copy;
+        return new TreeSet<>(fields.keySet()).stream()
+            .filter(field -> ACCEPTED_FIELDS.contains(field) == false)
+            .findFirst()
+            .map(field -> "source field [" + field + "]");
     }
 
     private static boolean isAcceptedSort(SortBuilder<?> sort) {

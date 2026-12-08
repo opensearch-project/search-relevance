@@ -59,11 +59,11 @@ public class SearchExperimentTransportActionTests extends OpenSearchTestCase {
             ActionListener<SearchResponse> l = invocation.getArgument(1);
             l.onResponse(searchResponse);
             return null;
-        }).when(experimentDao).listExperiment(eq(builder), any());
+        }).when(experimentDao).searchExperimentWithCheckedSource(eq(builder), any());
 
         transportAction.doExecute(null, request, listener);
 
-        verify(experimentDao).listExperiment(eq(builder), any());
+        verify(experimentDao).searchExperimentWithCheckedSource(eq(builder), any());
         verify(listener).onResponse(searchResponse);
     }
 
@@ -75,12 +75,12 @@ public class SearchExperimentTransportActionTests extends OpenSearchTestCase {
             ActionListener<SearchResponse> l = invocation.getArgument(1);
             l.onResponse(searchResponse);
             return null;
-        }).when(experimentDao).listExperiment(any(SearchSourceBuilder.class), any());
+        }).when(experimentDao).searchExperimentWithCheckedSource(any(SearchSourceBuilder.class), any());
 
         transportAction.doExecute(null, request, listener);
 
         ArgumentCaptor<SearchSourceBuilder> captor = ArgumentCaptor.forClass(SearchSourceBuilder.class);
-        verify(experimentDao).listExperiment(captor.capture(), any());
+        verify(experimentDao).searchExperimentWithCheckedSource(captor.capture(), any());
         assertNotNull(captor.getValue());
         verify(listener).onResponse(searchResponse);
     }
@@ -90,7 +90,7 @@ public class SearchExperimentTransportActionTests extends OpenSearchTestCase {
         SearchSourceBuilder builder = new SearchSourceBuilder();
         SearchRequest request = new SearchRequest().source(builder);
 
-        doThrow(new RuntimeException("boom")).when(experimentDao).listExperiment(eq(builder), any());
+        doThrow(new RuntimeException("boom")).when(experimentDao).searchExperimentWithCheckedSource(eq(builder), any());
 
         transportAction.doExecute(null, request, listener);
 
@@ -99,6 +99,18 @@ public class SearchExperimentTransportActionTests extends OpenSearchTestCase {
         Exception exception = exceptionCaptor.getValue();
         assertTrue(exception instanceof SearchRelevanceException);
         assertEquals(RestStatus.INTERNAL_SERVER_ERROR, ((SearchRelevanceException) exception).status());
+    }
+
+    /** A synchronous error in the caller's search keeps its 400, because the source was checked first. */
+    public void testDoExecute_whenDaoThrowsABadRequest_keepsTheStatus() {
+        SearchSourceBuilder builder = new SearchSourceBuilder();
+        doThrow(new IllegalArgumentException("bad")).when(experimentDao).searchExperimentWithCheckedSource(eq(builder), any());
+
+        transportAction.doExecute(null, new SearchRequest().source(builder), listener);
+
+        ArgumentCaptor<Exception> captor = ArgumentCaptor.forClass(Exception.class);
+        verify(listener).onFailure(captor.capture());
+        assertEquals(RestStatus.BAD_REQUEST, ((SearchRelevanceException) captor.getValue()).status());
     }
 
     /** A terms lookup is refused with 400 and nothing is searched. */

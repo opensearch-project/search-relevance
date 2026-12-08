@@ -191,6 +191,18 @@ public class SearchWithCallerPermissionsIT extends BaseSearchRelevanceIT {
         assertEquals(200, plain.getStatusLine().getStatusCode());
     }
 
+    /** A syntax error in an accepted experiment query is the caller's error, so it is reported as 400, not 500. */
+    public void testAnExperimentQueryWithASyntaxErrorIsABadRequest() throws Exception {
+        prepare();
+        // The first search creates the experiment index, so the second one reaches the shards.
+        as(READER, "POST", EXPERIMENTS_URI + "/_search", "{}");
+        ResponseException e = expectThrows(
+            ResponseException.class,
+            () -> as(READER, "POST", EXPERIMENTS_URI + "/_search", "{\"query\":{\"query_string\":{\"query\":\"status:(\"}}}")
+        );
+        assertEquals(400, e.getResponse().getStatusLine().getStatusCode());
+    }
+
     private void role(String user, String indexPermissions) throws Exception {
         admin(
             "PUT",

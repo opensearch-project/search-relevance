@@ -18,6 +18,10 @@ import static org.mockito.Mockito.when;
 import static org.opensearch.searchrelevance.indices.SearchRelevanceIndices.EXPERIMENT;
 import static org.opensearch.searchrelevance.indices.SearchRelevanceIndices.QUERY_SET;
 
+import java.util.Map;
+
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
 import org.mockito.ArgumentCaptor;
 import org.opensearch.OpenSearchSecurityException;
 import org.opensearch.OpenSearchStatusException;
@@ -32,6 +36,7 @@ import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.index.query.QueryBuilders;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.searchrelevance.exception.SearchRelevanceException;
+import org.opensearch.test.MockLogAppender;
 import org.opensearch.test.OpenSearchTestCase;
 import org.opensearch.transport.RemoteTransportException;
 import org.opensearch.transport.client.Client;
@@ -86,10 +91,74 @@ public class SearchRelevanceIndicesManagerCallerSearchTests extends OpenSearchTe
         assertEquals(RestStatus.BAD_REQUEST, callerFailure().status());
     }
 
-    /** A server-side failure such as 503 is reported as 500, not passed through. */
-    public void testAServerSideFailureBecomesAnInternalError() {
+    /** A 503 keeps its status, so the caller can retry later. */
+    public void testAnUnavailableClusterKeepsItsStatus() {
         answerSearch(client, null, new OpenSearchStatusException("unavailable", RestStatus.SERVICE_UNAVAILABLE));
+        assertEquals(RestStatus.SERVICE_UNAVAILABLE, callerFailure().status());
+    }
+
+    /** A server-side failure other than 503 is reported as 500. */
+    public void testAServerSideFailureBecomesAnInternalError() {
+        answerSearch(client, null, new OpenSearchStatusException("bad gateway", RestStatus.BAD_GATEWAY));
         assertEquals(RestStatus.INTERNAL_SERVER_ERROR, callerFailure().status());
+    }
+
+    /** A checked caller search run as the plugin keeps 400, 404 and 429, and reports a refusal of the plugin as 500. */
+    public void testACheckedCallerSearchKeepsOnlyTheCallersErrors() {
+        Map<RestStatus, RestStatus> expected = Map.of(
+            RestStatus.BAD_REQUEST,
+            RestStatus.BAD_REQUEST,
+            RestStatus.NOT_FOUND,
+            RestStatus.NOT_FOUND,
+            RestStatus.TOO_MANY_REQUESTS,
+            RestStatus.TOO_MANY_REQUESTS,
+            RestStatus.UNAUTHORIZED,
+            RestStatus.INTERNAL_SERVER_ERROR,
+            RestStatus.FORBIDDEN,
+            RestStatus.INTERNAL_SERVER_ERROR,
+            RestStatus.SERVICE_UNAVAILABLE,
+            RestStatus.INTERNAL_SERVER_ERROR
+        );
+        expected.forEach((cause, reported) -> {
+            answerSearch(pluginClient, null, new OpenSearchStatusException("failed", cause));
+            ActionListener<SearchResponse> listener = listener();
+            indicesManager.listDocsBySearchRequest(
+                new SearchSourceBuilder(),
+                QUERY_SET,
+                SearchFailureStatus.CHECKED_CALLER_SEARCH,
+                listener
+            );
+            ArgumentCaptor<Exception> failure = ArgumentCaptor.forClass(Exception.class);
+            verify(listener).onFailure(failure.capture());
+            assertEquals(cause.name(), reported, ((SearchRelevanceException) failure.getValue()).status());
+        });
+    }
+
+    /** A caller's error is logged at DEBUG and a server fault at WARN. */
+    public void testTheLogLevelFollowsTheStatus() throws Exception {
+        try (MockLogAppender appender = MockLogAppender.createForLoggers(LogManager.getLogger(SearchRelevanceIndicesManager.class))) {
+            appender.addExpectation(
+                new MockLogAppender.SeenEventExpectation(
+                    "server fault",
+                    SearchRelevanceIndicesManager.class.getName(),
+                    Level.WARN,
+                    "*[INTERNAL_SERVER_ERROR]*"
+                )
+            );
+            appender.addExpectation(
+                new MockLogAppender.UnseenEventExpectation(
+                    "caller error",
+                    SearchRelevanceIndicesManager.class.getName(),
+                    Level.WARN,
+                    "*[FORBIDDEN]*"
+                )
+            );
+            answerSearch(client, null, new OpenSearchSecurityException("no permissions", RestStatus.FORBIDDEN));
+            indicesManager.searchAsCaller(new SearchSourceBuilder(), QUERY_SET, listener());
+            answerSearch(client, null, new RuntimeException("boom"));
+            indicesManager.searchAsCaller(new SearchSourceBuilder(), QUERY_SET, listener());
+            appender.assertAllExpectationsMatched();
+        }
     }
 
     /** A failure without a status is reported as 500. */
@@ -147,9 +216,20 @@ public class SearchRelevanceIndicesManagerCallerSearchTests extends OpenSearchTe
     }
 
     /** A system index is refused through the listener, and nothing is searched. */
-    public void testASystemIndexIsRefusedThroughTheListener() {
+    public void testASystemIndexIsRefusedThroughTheListener() throws Exception {
         ActionListener<SearchResponse> listener = listener();
-        indicesManager.searchAsCaller(new SearchSourceBuilder(), EXPERIMENT, listener);
+        try (MockLogAppender appender = MockLogAppender.createForLoggers(LogManager.getLogger(SearchRelevanceIndicesManager.class))) {
+            appender.addExpectation(
+                new MockLogAppender.SeenEventExpectation(
+                    "wiring error",
+                    SearchRelevanceIndicesManager.class.getName(),
+                    Level.ERROR,
+                    "System index [*] was passed to a search with the caller's permissions"
+                )
+            );
+            indicesManager.searchAsCaller(new SearchSourceBuilder(), EXPERIMENT, listener);
+            appender.assertAllExpectationsMatched();
+        }
 
         ArgumentCaptor<Exception> failure = ArgumentCaptor.forClass(Exception.class);
         verify(listener).onFailure(failure.capture());

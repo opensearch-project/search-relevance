@@ -21,6 +21,7 @@ import org.opensearch.core.rest.RestStatus;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.searchrelevance.dao.ExperimentDao;
 import org.opensearch.searchrelevance.exception.SearchRelevanceException;
+import org.opensearch.searchrelevance.indices.SearchFailureStatus;
 import org.opensearch.searchrelevance.utils.ExperimentSearchCheck;
 import org.opensearch.tasks.Task;
 import org.opensearch.transport.TransportService;
@@ -51,17 +52,18 @@ public class SearchExperimentTransportAction extends HandledTransportAction<Sear
         if (refusedPart.isPresent()) {
             once.onFailure(
                 new SearchRelevanceException(
-                    REFUSED_PART_MESSAGE + refusedPart.get() + "; use query, from, size, sort, _source, track_total_hits or timeout",
+                    REFUSED_PART_MESSAGE + refusedPart.get() + "; use only " + ExperimentSearchCheck.ACCEPTED_FIELDS_TEXT,
                     RestStatus.BAD_REQUEST
                 )
             );
             return;
         }
         try {
-            experimentDao.listExperiment(sourceBuilder, once);
+            experimentDao.searchExperimentWithCheckedSource(sourceBuilder, once);
         } catch (Exception e) {
-            LOGGER.error("Failed to process search experiment request", e);
-            once.onFailure(new SearchRelevanceException("Failed to search Experiment", e, RestStatus.INTERNAL_SERVER_ERROR));
+            RestStatus status = SearchFailureStatus.CHECKED_CALLER_SEARCH.of(e);
+            LOGGER.log(SearchFailureStatus.logLevel(status), "Failed to process search experiment request", e);
+            once.onFailure(new SearchRelevanceException("Failed to search Experiment", e, status));
         }
     }
 }

@@ -140,7 +140,7 @@ public class SearchRelevanceIndicesManager {
                     stepListener.onResponse(null);
                     return;
                 }
-                log.warn("Failed to create index [{}] - continuing without cache optimization", indexName);
+                log.warn("Failed to create index [{}] - continuing without cache optimization", indexName, e);
                 stepListener.onResponse(null);
             }
         });
@@ -606,7 +606,8 @@ public class SearchRelevanceIndicesManager {
     }
 
     /**
-     * Lists documents of an index with a search the plugin builds, run as the plugin subject.
+     * Lists documents of an index with a search the plugin builds, run as the plugin subject. Every failure is a
+     * server fault.
      *
      * @param searchSourceBuilder the search to run
      * @param index the index to search
@@ -618,6 +619,25 @@ public class SearchRelevanceIndicesManager {
         final SearchRelevanceIndices index,
         final ActionListener<SearchResponse> listener
     ) {
+        return listDocsBySearchRequest(searchSourceBuilder, index, SearchFailureStatus.PLUGIN, listener);
+    }
+
+    /**
+     * Lists documents of an index with a search the plugin builds or has checked with {@code ExperimentSearchCheck},
+     * run as the plugin subject.
+     *
+     * @param searchSourceBuilder the search to run
+     * @param index the index to search
+     * @param failureStatus maps a failure to the status reported to the listener
+     * @param listener receives the response, or an empty response when the index does not exist
+     * @return always null; the result goes to the listener
+     */
+    public SearchResponse listDocsBySearchRequest(
+        final SearchSourceBuilder searchSourceBuilder,
+        final SearchRelevanceIndices index,
+        final SearchFailureStatus failureStatus,
+        final ActionListener<SearchResponse> listener
+    ) {
         SearchOperationContext searchOperationContext = SearchOperationContext.builder()
             .searchSourceBuilder(searchSourceBuilder)
             .index(index)
@@ -625,7 +645,7 @@ public class SearchRelevanceIndicesManager {
         BiConsumer<SearchOperationContext, ActionListener<?>> action = (context, actionListener) -> {
             @SuppressWarnings("unchecked")
             ActionListener<SearchResponse> typedListener = (ActionListener<SearchResponse>) actionListener;
-            search(context.getSearchSourceBuilder(), context.getIndex(), typedListener, pluginClient, false);
+            search(context.getSearchSourceBuilder(), context.getIndex(), typedListener, pluginClient, failureStatus);
         };
         executeAction(listener, searchOperationContext, action);
         return null;
@@ -646,6 +666,7 @@ public class SearchRelevanceIndicesManager {
         final ActionListener<SearchResponse> listener
     ) {
         if (index.isSystemIndex()) {
+            log.error("System index [{}] was passed to a search with the caller's permissions", index.getIndexName());
             listener.onFailure(
                 new SearchRelevanceException(
                     "System index [" + index.getIndexName() + "] cannot be searched with the caller's permissions",
@@ -658,19 +679,7 @@ public class SearchRelevanceIndicesManager {
         if (source.query() == null) {
             source.query(QueryBuilders.matchAllQuery());
         }
-        search(source, index, listener, client, true);
-    }
-
-    /**
-     * Gives the status a caller sees for a failed search of its own: a client error keeps its status, and any
-     * other failure is a server error.
-     *
-     * @param e the failure
-     * @return the status to report to the caller
-     */
-    public static RestStatus callerFailureStatus(Exception e) {
-        RestStatus status = ExceptionsHelper.status(e);
-        return status.getStatus() < 500 ? status : RestStatus.INTERNAL_SERVER_ERROR;
+        search(source, index, listener, client, SearchFailureStatus.CALLER);
     }
 
     private void search(
@@ -678,7 +687,7 @@ public class SearchRelevanceIndicesManager {
         final SearchRelevanceIndices index,
         final ActionListener<SearchResponse> listener,
         final Client searchClient,
-        final boolean asCaller
+        final SearchFailureStatus failureStatus
     ) {
         ActionListener<SearchResponse> once = ActionListener.notifyOnce(listener);
         String indexName = index.getIndexName();
@@ -696,23 +705,18 @@ public class SearchRelevanceIndicesManager {
                     if (isMissingIndex(e, indexName)) {
                         once.onResponse(emptySearchResponse());
                     } else {
-                        once.onFailure(listFailure(indexName, e, asCaller));
+                        once.onFailure(listFailure(indexName, e, failureStatus));
                     }
                 }
             });
         } catch (Exception e) {
-            once.onFailure(listFailure(indexName, e, asCaller));
+            once.onFailure(listFailure(indexName, e, failureStatus));
         }
     }
 
-    /** A failure of the plugin's own search is a server fault; only a caller's search keeps a client error status. */
-    private static SearchRelevanceException listFailure(String indexName, Exception e, boolean asCaller) {
-        RestStatus status = asCaller ? callerFailureStatus(e) : RestStatus.INTERNAL_SERVER_ERROR;
-        if (status.getStatus() < 500) {
-            log.debug("Search of index [{}] failed with status [{}]", indexName, status, e);
-        } else {
-            log.warn("Search of index [{}] failed with status [{}]", indexName, status, e);
-        }
+    private static SearchRelevanceException listFailure(String indexName, Exception e, SearchFailureStatus failureStatus) {
+        RestStatus status = failureStatus.of(e);
+        log.log(SearchFailureStatus.logLevel(status), "Search of index [{}] failed with status [{}]", indexName, status, e);
         return new SearchRelevanceException("Failed to list documents", e, status);
     }
 

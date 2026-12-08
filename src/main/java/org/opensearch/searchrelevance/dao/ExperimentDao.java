@@ -29,6 +29,7 @@ import org.opensearch.core.xcontent.ToXContent;
 import org.opensearch.index.query.QueryBuilders;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.searchrelevance.exception.SearchRelevanceException;
+import org.opensearch.searchrelevance.indices.SearchFailureStatus;
 import org.opensearch.searchrelevance.indices.SearchRelevanceIndicesManager;
 import org.opensearch.searchrelevance.model.Experiment;
 import org.opensearch.searchrelevance.model.ExperimentType;
@@ -190,6 +191,25 @@ public class ExperimentDao {
         }
 
         return searchRelevanceIndicesManager.listDocsBySearchRequest(sourceBuilder, EXPERIMENT, listener);
+    }
+
+    /**
+     * Searches experiments with a caller's source that passed {@code ExperimentSearchCheck}. Errors in the caller's
+     * search keep their status; other failures are server faults.
+     *
+     * @param sourceBuilder the checked source; a missing query matches all experiments
+     * @param listener receives the response or the failure
+     */
+    public void searchExperimentWithCheckedSource(SearchSourceBuilder sourceBuilder, ActionListener<SearchResponse> listener) {
+        if (sourceBuilder.query() == null) {
+            sourceBuilder.query(QueryBuilders.matchAllQuery());
+        }
+        searchRelevanceIndicesManager.listDocsBySearchRequest(
+            sourceBuilder,
+            EXPERIMENT,
+            SearchFailureStatus.CHECKED_CALLER_SEARCH,
+            listener
+        );
     }
 
     private void recordStats(Experiment experiment) {
