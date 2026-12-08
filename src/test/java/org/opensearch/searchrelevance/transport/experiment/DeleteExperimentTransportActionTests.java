@@ -42,6 +42,7 @@ import org.opensearch.searchrelevance.dao.ScheduledJobsDao;
 import org.opensearch.searchrelevance.exception.SearchRelevanceException;
 import org.opensearch.searchrelevance.transport.OpenSearchDocRequest;
 import org.opensearch.test.OpenSearchTestCase;
+import org.opensearch.transport.RemoteTransportException;
 import org.opensearch.transport.TransportService;
 
 public class DeleteExperimentTransportActionTests extends OpenSearchTestCase {
@@ -256,10 +257,13 @@ public class DeleteExperimentTransportActionTests extends OpenSearchTestCase {
 
         ActionListener<DeleteResponse> responseListener = execute();
 
-        InOrder order = inOrder(evaluationResultDao, experimentVariantDao, experimentDao);
+        InOrder order = inOrder(scheduledJobsDao, evaluationResultDao, experimentVariantDao, experimentDao, scheduledExperimentHistoryDao);
+        order.verify(scheduledJobsDao).deleteScheduledJob(eq(EXPERIMENT_ID), any(ActionListener.class));
         order.verify(evaluationResultDao).deleteEvaluationResultByExperimentId(eq(EXPERIMENT_ID), any(ActionListener.class));
         order.verify(experimentVariantDao).deleteExperimentVariantByExperimentId(eq(EXPERIMENT_ID), any(ActionListener.class));
         order.verify(experimentDao).deleteExperiment(eq(EXPERIMENT_ID), any(ActionListener.class));
+        order.verify(scheduledExperimentHistoryDao)
+            .deleteScheduledExperimentHistoryByExperimentId(eq(EXPERIMENT_ID), any(ActionListener.class));
         verify(responseListener, times(1)).onResponse(deleted);
         verify(responseListener, never()).onFailure(any());
     }
@@ -278,6 +282,72 @@ public class DeleteExperimentTransportActionTests extends OpenSearchTestCase {
 
         verify(responseListener, times(1)).onResponse(deleted);
         verify(responseListener, never()).onFailure(any());
+    }
+
+    public void testAMissingIndexReportedThroughAnotherNodeHasNothingToDelete() {
+        doAnswer(invocation -> {
+            ActionListener<BulkByScrollResponse> listener = invocation.getArgument(1);
+            listener.onFailure(
+                new RemoteTransportException("[node][127.0.0.1:9300]", new IndexNotFoundException("search-relevance-evaluation-result"))
+            );
+            return null;
+        }).when(evaluationResultDao).deleteEvaluationResultByExperimentId(eq(EXPERIMENT_ID), any(ActionListener.class));
+        answerVariants(createSuccessfulBulkResponse());
+        DeleteResponse deleted = answerExperimentDelete();
+
+        ActionListener<DeleteResponse> responseListener = execute();
+
+        verify(responseListener).onResponse(deleted);
+        verify(responseListener, never()).onFailure(any());
+    }
+
+    public void testAMissingVariantsIndexHasNothingToDelete() {
+        answerEvaluationResults(createSuccessfulBulkResponse());
+        doAnswer(invocation -> {
+            ActionListener<BulkByScrollResponse> listener = invocation.getArgument(1);
+            listener.onFailure(new IndexNotFoundException("search-relevance-experiment-variant"));
+            return null;
+        }).when(experimentVariantDao).deleteExperimentVariantByExperimentId(eq(EXPERIMENT_ID), any(ActionListener.class));
+        DeleteResponse deleted = answerExperimentDelete();
+
+        ActionListener<DeleteResponse> responseListener = execute();
+
+        verify(responseListener).onResponse(deleted);
+        verify(responseListener, never()).onFailure(any());
+    }
+
+    public void testACancelledCleanupFailsTheRequestAndKeepsTheExperiment() {
+        BulkByScrollResponse cancelled = createSuccessfulBulkResponse();
+        when(cancelled.getReasonCancelled()).thenReturn("by user request");
+        answerEvaluationResults(cancelled);
+
+        ActionListener<DeleteResponse> responseListener = execute();
+
+        assertCleanupFailureKeepsTheExperiment(responseListener, "evaluation results");
+    }
+
+    public void testVersionConflictsInTheCleanupFailTheRequestAndKeepTheExperiment() {
+        answerEvaluationResults(createSuccessfulBulkResponse());
+        BulkByScrollResponse conflicts = createSuccessfulBulkResponse();
+        when(conflicts.getVersionConflicts()).thenReturn(2L);
+        answerVariants(conflicts);
+
+        ActionListener<DeleteResponse> responseListener = execute();
+
+        assertCleanupFailureKeepsTheExperiment(responseListener, "experiment variants");
+    }
+
+    public void testAScheduleDeleteThatThrowsDoesNotStopTheDelete() {
+        doAnswer(invocation -> { throw new IllegalStateException("scheduler unavailable"); }).when(scheduledJobsDao)
+            .deleteScheduledJob(eq(EXPERIMENT_ID), any(ActionListener.class));
+        answerEvaluationResults(createSuccessfulBulkResponse());
+        answerVariants(createSuccessfulBulkResponse());
+        DeleteResponse deleted = answerExperimentDelete();
+
+        ActionListener<DeleteResponse> responseListener = execute();
+
+        verify(responseListener).onResponse(deleted);
+        verify(scheduledExperimentHistoryDao).deleteScheduledExperimentHistoryByExperimentId(eq(EXPERIMENT_ID), any(ActionListener.class));
     }
 
     private static final String EXPERIMENT_ID = "test-experiment-id";
@@ -314,13 +384,14 @@ public class DeleteExperimentTransportActionTests extends OpenSearchTestCase {
         return deleted;
     }
 
-    private void assertCleanupFailureKeepsTheExperiment(ActionListener<DeleteResponse> responseListener, String what) {
+    private void assertCleanupFailureKeepsTheExperiment(ActionListener<DeleteResponse> responseListener, String ignoredWhat) {
         ArgumentCaptor<Exception> failure = ArgumentCaptor.forClass(Exception.class);
         verify(responseListener, times(1)).onFailure(failure.capture());
         verify(responseListener, never()).onResponse(any());
-        assertTrue(failure.getValue().getMessage(), failure.getValue().getMessage().contains("Failed to delete the " + what));
+        String message = failure.getValue().getMessage();
+        assertEquals("Failed to delete the results or variants of experiment [" + EXPERIMENT_ID + "]; retry the delete", message);
         verify(experimentDao, never()).deleteExperiment(any(), any(ActionListener.class));
-        verify(scheduledJobsDao, never()).deleteScheduledJob(any(), any(ActionListener.class));
+        verify(scheduledExperimentHistoryDao, never()).deleteScheduledExperimentHistoryByExperimentId(any(), any(ActionListener.class));
     }
 
     public void testScheduledJobDeletionFailureIsLogged() {

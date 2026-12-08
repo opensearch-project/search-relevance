@@ -74,9 +74,11 @@ public class DeleteExperimentTransportAction extends HandledTransportAction<Open
                 return;
             }
 
-            // The evaluation results and the experiment variants are deleted first, and the experiment only after both
-            // succeeded. If either fails, the request fails and the experiment stays, so a retry of the delete runs the
-            // cleanup again instead of leaving results and variants of an experiment that no longer exists.
+            // The schedule is removed first, so no new scheduled run starts during the cleanup; a run already in progress
+            // can still write results after the cleanup started. Then the evaluation results and the experiment variants
+            // are deleted, and the experiment only after both succeeded. If either fails, the request fails and the
+            // experiment stays, so a retry of the delete runs the cleanup again.
+            deleteScheduledJob(experimentId);
             deleteCleanup(
                 "evaluation results",
                 experimentId,
@@ -87,7 +89,7 @@ public class DeleteExperimentTransportAction extends HandledTransportAction<Open
                     experimentId,
                     l -> experimentVariantDao.deleteExperimentVariantByExperimentId(experimentId, l),
                     listener,
-                    () -> deleteExperimentAndSchedule(experimentId, listener)
+                    () -> deleteExperimentAndHistory(experimentId, listener)
                 )
             );
         } catch (Exception e) {
@@ -95,19 +97,27 @@ public class DeleteExperimentTransportAction extends HandledTransportAction<Open
         }
     }
 
-    private void deleteExperimentAndSchedule(String experimentId, ActionListener<DeleteResponse> listener) {
+    private void deleteScheduledJob(String experimentId) {
+        // A failure here is only logged, as before, and must not stop the delete.
+        try {
+            scheduledJobsDao.deleteScheduledJob(experimentId, new ActionListener<>() {
+                @Override
+                public void onResponse(DeleteResponse deleteResponse) {}
+
+                @Override
+                public void onFailure(Exception e) {
+                    log.error("Failed to delete schedule job for the experiment [{}]", experimentId, e);
+                }
+            });
+        } catch (Exception e) {
+            log.error("Failed to delete schedule job for the experiment [{}]", experimentId, e);
+        }
+    }
+
+    private void deleteExperimentAndHistory(String experimentId, ActionListener<DeleteResponse> listener) {
         experimentDao.deleteExperiment(experimentId, listener);
 
-        // The schedule of the experiment is removed once its documents are gone; a failure here is only logged, as before.
-        scheduledJobsDao.deleteScheduledJob(experimentId, new ActionListener<>() {
-            @Override
-            public void onResponse(DeleteResponse deleteResponse) {}
-
-            @Override
-            public void onFailure(Exception e) {
-                log.error("Failed to delete schedule job for the experiment [{}]", experimentId, e);
-            }
-        });
+        // The history of the scheduled runs is removed after the experiment; a failure here is only logged, as before.
         scheduledExperimentHistoryDao.deleteScheduledExperimentHistoryByExperimentId(experimentId, new ActionListener<>() {
             @Override
             public void onResponse(BulkByScrollResponse bulkByScrollResponse) {}
@@ -121,7 +131,8 @@ public class DeleteExperimentTransportAction extends HandledTransportAction<Open
 
     /**
      * Runs one cleanup delete by query, then {@code next} if it deleted everything it found. A request failure, a timeout,
-     * or a listed bulk or search failure fails {@code listener} instead. A missing index has nothing to delete.
+     * a cancellation, a version conflict, or a listed bulk or search failure fails {@code listener} instead. A missing
+     * index has nothing to delete.
      */
     private void deleteCleanup(
         String what,
@@ -135,10 +146,11 @@ public class DeleteExperimentTransportAction extends HandledTransportAction<Open
             public void onResponse(BulkByScrollResponse response) {
                 String failure = describeFailure(response);
                 if (failure != null) {
+                    // The details name indices and documents, so they go to the log and the caller gets a generic message.
                     log.error("Failed to delete the {} of experiment [{}], so the experiment is kept: {}", what, experimentId, failure);
                     listener.onFailure(
                         new SearchRelevanceException(
-                            "Failed to delete the " + what + " of experiment [" + experimentId + "]: " + failure,
+                            "Failed to delete the results or variants of experiment [" + experimentId + "]; retry the delete",
                             RestStatus.INTERNAL_SERVER_ERROR
                         )
                     );
@@ -170,6 +182,13 @@ public class DeleteExperimentTransportAction extends HandledTransportAction<Open
     private String describeFailure(BulkByScrollResponse response) {
         if (response.isTimedOut()) {
             return "the delete timed out";
+        }
+        if (response.getReasonCancelled() != null) {
+            return "the delete was cancelled: " + response.getReasonCancelled();
+        }
+        if (response.getVersionConflicts() > 0) {
+            // The delete proceeds on conflicts, so a document changed during the delete was left in place.
+            return response.getVersionConflicts() + " version conflicts";
         }
         if (hasBulkFailures(response)) {
             return String.valueOf(response.getBulkFailures());

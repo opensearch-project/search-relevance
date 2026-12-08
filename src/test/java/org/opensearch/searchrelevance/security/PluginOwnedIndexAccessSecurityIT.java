@@ -104,8 +104,11 @@ public class PluginOwnedIndexAccessSecurityIT extends BaseSearchRelevanceIT {
         Response response = asUser("DELETE", EXPERIMENTS_URI + "/" + EXPERIMENT_ID, null);
         // The results and variants are deleted before the experiment, and a failed cleanup fails the request. No
         // experiment document was created here, so the experiment delete itself answers 404 once the cleanup succeeded.
-        int status = response.getStatusLine().getStatusCode();
-        assertTrue("the cleanup succeeded and the experiment delete answered: " + body(response), status == 200 || status == 404);
+        assertEquals(
+            "the cleanup succeeded and the experiment delete answered: " + body(response),
+            404,
+            response.getStatusLine().getStatusCode()
+        );
 
         // The deletes do not refresh, so the counts are polled. A failed scroll clear at the end of a delete by query is
         // only logged, so this test cannot see it.
