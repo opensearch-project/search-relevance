@@ -57,11 +57,11 @@ public class SearchSearchConfigurationTransportActionTests extends OpenSearchTes
             ActionListener<SearchResponse> l = invocation.getArgument(1);
             l.onResponse(searchResponse);
             return null;
-        }).when(searchConfigurationDao).listSearchConfiguration(eq(builder), any());
+        }).when(searchConfigurationDao).searchSearchConfigurationAsCaller(eq(builder), any());
 
         transportAction.doExecute(null, request, listener);
 
-        verify(searchConfigurationDao).listSearchConfiguration(eq(builder), any());
+        verify(searchConfigurationDao).searchSearchConfigurationAsCaller(eq(builder), any());
         verify(listener).onResponse(searchResponse);
     }
 
@@ -72,12 +72,12 @@ public class SearchSearchConfigurationTransportActionTests extends OpenSearchTes
             ActionListener<SearchResponse> l = invocation.getArgument(1);
             l.onResponse(searchResponse);
             return null;
-        }).when(searchConfigurationDao).listSearchConfiguration(any(SearchSourceBuilder.class), any());
+        }).when(searchConfigurationDao).searchSearchConfigurationAsCaller(any(SearchSourceBuilder.class), any());
 
         transportAction.doExecute(null, request, listener);
 
         ArgumentCaptor<SearchSourceBuilder> captor = ArgumentCaptor.forClass(SearchSourceBuilder.class);
-        verify(searchConfigurationDao).listSearchConfiguration(captor.capture(), any());
+        verify(searchConfigurationDao).searchSearchConfigurationAsCaller(captor.capture(), any());
         assertNotNull(captor.getValue());
         verify(listener).onResponse(searchResponse);
     }
@@ -86,7 +86,7 @@ public class SearchSearchConfigurationTransportActionTests extends OpenSearchTes
         SearchSourceBuilder builder = new SearchSourceBuilder();
         SearchRequest request = new SearchRequest().source(builder);
 
-        doThrow(new RuntimeException("boom")).when(searchConfigurationDao).listSearchConfiguration(eq(builder), any());
+        doThrow(new RuntimeException("boom")).when(searchConfigurationDao).searchSearchConfigurationAsCaller(eq(builder), any());
 
         transportAction.doExecute(null, request, listener);
 

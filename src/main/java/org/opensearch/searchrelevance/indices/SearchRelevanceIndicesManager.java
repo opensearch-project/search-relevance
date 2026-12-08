@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BiConsumer;
 
+import org.opensearch.ExceptionsHelper;
 import org.opensearch.ResourceAlreadyExistsException;
 import org.opensearch.ResourceNotFoundException;
 import org.opensearch.action.DocWriteRequest.OpType;
@@ -605,61 +606,106 @@ public class SearchRelevanceIndicesManager {
     }
 
     /**
-     * List docs by search request
-     * @param searchSourceBuilder - search source builder to be executed
-     * @param index - index to be executed
-     * @param listener - action listener for async action
+     * Lists documents of an index with a search the plugin builds, run as the plugin subject.
+     *
+     * @param searchSourceBuilder the search to run
+     * @param index the index to search
+     * @param listener receives the response, or an empty response when the index does not exist
+     * @return always null; the result goes to the listener
      */
     public SearchResponse listDocsBySearchRequest(
         final SearchSourceBuilder searchSourceBuilder,
         final SearchRelevanceIndices index,
         final ActionListener<SearchResponse> listener
     ) {
+        listDocs(searchSourceBuilder, index, listener, pluginClient);
+        return null;
+    }
+
+    /**
+     * Runs a caller's search on a non-system index with the caller's own permissions.
+     * Every index the search reads, including documents it fetches while it is rewritten, is checked against the caller.
+     *
+     * @param searchSourceBuilder the caller's search; null or a missing query matches all documents
+     * @param index the index to search; must not be a system index
+     * @param listener receives the response, or an empty response when the index does not exist
+     * @throws IllegalArgumentException when the index is a system index, which the caller cannot search directly
+     */
+    public void searchAsCaller(
+        final SearchSourceBuilder searchSourceBuilder,
+        final SearchRelevanceIndices index,
+        final ActionListener<SearchResponse> listener
+    ) {
+        if (index.isSystemIndex()) {
+            throw new IllegalArgumentException(
+                "System index [" + index.getIndexName() + "] cannot be searched with the caller's permissions"
+            );
+        }
+        SearchSourceBuilder source = searchSourceBuilder == null ? new SearchSourceBuilder() : searchSourceBuilder;
+        if (source.query() == null) {
+            source.query(QueryBuilders.matchAllQuery());
+        }
+        listDocs(source, index, listener, client);
+    }
+
+    private void listDocs(
+        final SearchSourceBuilder searchSourceBuilder,
+        final SearchRelevanceIndices index,
+        final ActionListener<SearchResponse> listener,
+        final Client searchClient
+    ) {
         SearchOperationContext searchOperationContext = SearchOperationContext.builder()
             .searchSourceBuilder(searchSourceBuilder)
             .index(index)
             .build();
         BiConsumer<SearchOperationContext, ActionListener<?>> action = (context, actionListener) -> {
+            @SuppressWarnings("unchecked")
+            ActionListener<SearchResponse> typedListener = (ActionListener<SearchResponse>) actionListener;
             SearchRequest searchRequest = new SearchRequest(context.getIndex().getIndexName());
             searchRequest.source(context.getSearchSourceBuilder());
             try {
-                pluginClient.search(searchRequest, new ActionListener<SearchResponse>() {
+                searchClient.search(searchRequest, new ActionListener<SearchResponse>() {
                     @Override
                     public void onResponse(SearchResponse response) {
                         log.info("Successfully list documents with search request [{}]", searchRequest);
-                        ((ActionListener<SearchResponse>) actionListener).onResponse(response);
+                        typedListener.onResponse(response);
                     }
 
                     @Override
                     public void onFailure(Exception e) {
                         if (e instanceof IndexNotFoundException) {
-                            final InternalSearchResponse internalSearchResponse = InternalSearchResponse.empty();
-                            final SearchResponse emptySearchResponse = new SearchResponse(
-                                internalSearchResponse,
-                                null,
-                                0,
-                                0,
-                                0,
-                                0,
-                                null,
-                                new ShardSearchFailure[] {},
-                                SearchResponse.Clusters.EMPTY,
-                                null
-                            );
-                            ((ActionListener<SearchResponse>) actionListener).onResponse(emptySearchResponse);
+                            typedListener.onResponse(emptySearchResponse());
                         } else {
-                            actionListener.onFailure(
-                                new SearchRelevanceException("Failed to list documents", e, RestStatus.INTERNAL_SERVER_ERROR)
-                            );
+                            typedListener.onFailure(new SearchRelevanceException("Failed to list documents", e, failureStatus(e)));
                         }
                     }
                 });
             } catch (Exception e) {
-                actionListener.onFailure(new SearchRelevanceException("Failed to list docs", e, RestStatus.INTERNAL_SERVER_ERROR));
+                typedListener.onFailure(new SearchRelevanceException("Failed to list docs", e, RestStatus.INTERNAL_SERVER_ERROR));
             }
         };
         executeAction(listener, searchOperationContext, action);
-        return null;
+    }
+
+    /** Keeps a refusal or a bad request as the caller's error, and reports anything else as a server error. */
+    private static RestStatus failureStatus(Exception e) {
+        RestStatus status = ExceptionsHelper.status(e);
+        return status.getStatus() < 500 ? status : RestStatus.INTERNAL_SERVER_ERROR;
+    }
+
+    private static SearchResponse emptySearchResponse() {
+        return new SearchResponse(
+            InternalSearchResponse.empty(),
+            null,
+            0,
+            0,
+            0,
+            0,
+            null,
+            new ShardSearchFailure[] {},
+            SearchResponse.Clusters.EMPTY,
+            null
+        );
     }
 
     /**

@@ -57,11 +57,11 @@ public class SearchQuerySetTransportActionTests extends OpenSearchTestCase {
             ActionListener<SearchResponse> l = invocation.getArgument(1);
             l.onResponse(searchResponse);
             return null;
-        }).when(querySetDao).listQuerySet(eq(builder), any());
+        }).when(querySetDao).searchQuerySetAsCaller(eq(builder), any());
 
         transportAction.doExecute(null, request, listener);
 
-        verify(querySetDao).listQuerySet(eq(builder), any());
+        verify(querySetDao).searchQuerySetAsCaller(eq(builder), any());
         verify(listener).onResponse(searchResponse);
     }
 
@@ -72,12 +72,12 @@ public class SearchQuerySetTransportActionTests extends OpenSearchTestCase {
             ActionListener<SearchResponse> l = invocation.getArgument(1);
             l.onResponse(searchResponse);
             return null;
-        }).when(querySetDao).listQuerySet(any(SearchSourceBuilder.class), any());
+        }).when(querySetDao).searchQuerySetAsCaller(any(SearchSourceBuilder.class), any());
 
         transportAction.doExecute(null, request, listener);
 
         ArgumentCaptor<SearchSourceBuilder> captor = ArgumentCaptor.forClass(SearchSourceBuilder.class);
-        verify(querySetDao).listQuerySet(captor.capture(), any());
+        verify(querySetDao).searchQuerySetAsCaller(captor.capture(), any());
         assertNotNull(captor.getValue());
         verify(listener).onResponse(searchResponse);
     }
@@ -86,7 +86,7 @@ public class SearchQuerySetTransportActionTests extends OpenSearchTestCase {
         SearchSourceBuilder builder = new SearchSourceBuilder();
         SearchRequest request = new SearchRequest().source(builder);
 
-        doThrow(new RuntimeException("boom")).when(querySetDao).listQuerySet(eq(builder), any());
+        doThrow(new RuntimeException("boom")).when(querySetDao).searchQuerySetAsCaller(eq(builder), any());
 
         transportAction.doExecute(null, request, listener);
 

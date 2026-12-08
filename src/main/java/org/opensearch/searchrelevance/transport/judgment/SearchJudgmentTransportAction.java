@@ -40,7 +40,7 @@ public class SearchJudgmentTransportAction extends HandledTransportAction<Search
     protected void doExecute(Task task, SearchRequest request, ActionListener<SearchResponse> listener) {
         try {
             SearchSourceBuilder sourceBuilder = request.source() == null ? new SearchSourceBuilder() : request.source();
-            judgmentDao.listJudgment(sourceBuilder, listener);
+            judgmentDao.searchJudgmentAsCaller(sourceBuilder, listener);
         } catch (Exception e) {
             LOGGER.error("Failed to process search Judgement request", e);
             listener.onFailure(new SearchRelevanceException("Failed to search Judgment", e, RestStatus.INTERNAL_SERVER_ERROR));

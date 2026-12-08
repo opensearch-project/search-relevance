@@ -44,7 +44,7 @@ public class SearchSearchConfigurationTransportAction extends HandledTransportAc
     protected void doExecute(Task task, SearchRequest request, ActionListener<SearchResponse> listener) {
         try {
             SearchSourceBuilder sourceBuilder = request.source() == null ? new SearchSourceBuilder() : request.source();
-            searchConfigurationDao.listSearchConfiguration(sourceBuilder, listener);
+            searchConfigurationDao.searchSearchConfigurationAsCaller(sourceBuilder, listener);
         } catch (Exception e) {
             LOGGER.error("Failed to process search SearchConfiguration request", e);
             listener.onFailure(new SearchRelevanceException("Failed to search SearchConfiguration", e, RestStatus.INTERNAL_SERVER_ERROR));

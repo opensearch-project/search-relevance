@@ -96,4 +96,18 @@ public class SearchExperimentTransportActionTests extends OpenSearchTestCase {
         assertTrue(exception instanceof SearchRelevanceException);
         assertEquals(RestStatus.INTERNAL_SERVER_ERROR, ((SearchRelevanceException) exception).status());
     }
+
+    public void testDoExecute_withATermsLookup_refusesWithoutSearching() {
+        SearchSourceBuilder builder = new SearchSourceBuilder().query(
+            new org.opensearch.index.query.TermsQueryBuilder("name", new org.opensearch.indices.TermsLookup("other", "1", "vals"))
+        );
+
+        transportAction.doExecute(null, new SearchRequest().source(builder), listener);
+
+        ArgumentCaptor<Exception> captor = ArgumentCaptor.forClass(Exception.class);
+        verify(listener).onFailure(captor.capture());
+        assertTrue(captor.getValue() instanceof SearchRelevanceException);
+        assertEquals(RestStatus.BAD_REQUEST, ((SearchRelevanceException) captor.getValue()).status());
+        org.mockito.Mockito.verifyNoInteractions(experimentDao);
+    }
 }

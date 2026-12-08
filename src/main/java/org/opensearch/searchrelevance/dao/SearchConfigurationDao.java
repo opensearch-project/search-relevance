@@ -104,6 +104,16 @@ public class SearchConfigurationDao {
     }
 
     /**
+     * Searches search configurations with the caller's own permissions, for the search API.
+     *
+     * @param sourceBuilder the caller's search; null or a missing query matches all documents
+     * @param listener receives the response
+     */
+    public void searchSearchConfigurationAsCaller(SearchSourceBuilder sourceBuilder, ActionListener<SearchResponse> listener) {
+        searchRelevanceIndicesManager.searchAsCaller(sourceBuilder, SEARCH_CONFIGURATION, listener);
+    }
+
+    /**
      * List searchConfigurationId by source builder
      * @param sourceBuilder - source builder to be searched
      * @param listener - action listener for async operation

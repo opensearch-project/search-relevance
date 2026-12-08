@@ -40,7 +40,7 @@ public class SearchQuerySetTransportAction extends HandledTransportAction<Search
     protected void doExecute(Task task, SearchRequest request, ActionListener<SearchResponse> listener) {
         try {
             SearchSourceBuilder sourceBuilder = request.source() == null ? new SearchSourceBuilder() : request.source();
-            querySetDao.listQuerySet(sourceBuilder, listener);
+            querySetDao.searchQuerySetAsCaller(sourceBuilder, listener);
         } catch (Exception e) {
             LOGGER.error("Failed to process search QuerySet request", e);
             listener.onFailure(new SearchRelevanceException("Failed to search QuerySet", e, RestStatus.INTERNAL_SERVER_ERROR));
