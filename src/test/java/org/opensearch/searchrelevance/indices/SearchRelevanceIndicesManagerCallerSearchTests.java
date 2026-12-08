@@ -9,15 +9,18 @@ package org.opensearch.searchrelevance.indices;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.opensearch.searchrelevance.indices.SearchRelevanceIndices.EXPERIMENT;
 import static org.opensearch.searchrelevance.indices.SearchRelevanceIndices.QUERY_SET;
 
 import org.mockito.ArgumentCaptor;
 import org.opensearch.OpenSearchSecurityException;
+import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.cluster.ClusterState;
@@ -30,9 +33,10 @@ import org.opensearch.index.query.QueryBuilders;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.searchrelevance.exception.SearchRelevanceException;
 import org.opensearch.test.OpenSearchTestCase;
+import org.opensearch.transport.RemoteTransportException;
 import org.opensearch.transport.client.Client;
 
-/** Tests that the search API runs a caller's search with the caller's own permissions. */
+/** Tests that the search APIs run a caller's search with the caller's own permissions and report failures correctly. */
 public class SearchRelevanceIndicesManagerCallerSearchTests extends OpenSearchTestCase {
 
     private Client client;
@@ -48,45 +52,64 @@ public class SearchRelevanceIndicesManagerCallerSearchTests extends OpenSearchTe
         when(clusterService.state()).thenReturn(clusterState);
         when(clusterState.metadata()).thenReturn(metadata);
         client = mock(Client.class);
-        // The index is absent, so the manager first creates it as the plugin subject.
+        // The plugin's own searches first create the index, so the plugin client needs deep stubs.
         pluginClient = mock(Client.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
         indicesManager = new SearchRelevanceIndicesManager(clusterService, client, pluginClient);
     }
 
+    /** The caller's search goes to the caller's client, and the plugin client is not used, not even to create the index. */
     public void testTheSearchRunsOnTheCallersClient() {
         SearchResponse response = mock(SearchResponse.class);
         answerSearch(client, response, null);
         SearchSourceBuilder source = new SearchSourceBuilder().query(QueryBuilders.matchAllQuery());
 
-        @SuppressWarnings("unchecked")
-        ActionListener<SearchResponse> listener = mock(ActionListener.class);
+        ActionListener<SearchResponse> listener = listener();
         indicesManager.searchAsCaller(source, QUERY_SET, listener);
 
         ArgumentCaptor<SearchRequest> request = ArgumentCaptor.forClass(SearchRequest.class);
         verify(client).search(request.capture(), any());
         assertArrayEquals(new String[] { QUERY_SET.getIndexName() }, request.getValue().indices());
         assertSame(source, request.getValue().source());
-        verify(pluginClient, never()).search(any(SearchRequest.class), any());
+        verifyNoInteractions(pluginClient);
         verify(listener).onResponse(response);
     }
 
+    /** A refusal from the security plugin reaches the caller as 403. */
     public void testARefusalReachesTheCallerAsForbidden() {
         answerSearch(client, null, new OpenSearchSecurityException("no permissions", RestStatus.FORBIDDEN));
-
-        @SuppressWarnings("unchecked")
-        ActionListener<SearchResponse> listener = mock(ActionListener.class);
-        indicesManager.searchAsCaller(new SearchSourceBuilder(), QUERY_SET, listener);
-
-        ArgumentCaptor<Exception> failure = ArgumentCaptor.forClass(Exception.class);
-        verify(listener).onFailure(failure.capture());
-        assertEquals(RestStatus.FORBIDDEN, ((SearchRelevanceException) failure.getValue()).status());
+        assertEquals(RestStatus.FORBIDDEN, callerFailure().status());
     }
 
-    public void testAMissingIndexGivesAnEmptyResponse() {
-        answerSearch(client, null, new IndexNotFoundException(QUERY_SET.getIndexName()));
+    /** A bad request in the caller's search keeps its 400 status. */
+    public void testABadRequestKeepsItsStatus() {
+        answerSearch(client, null, new IllegalArgumentException("bad query"));
+        assertEquals(RestStatus.BAD_REQUEST, callerFailure().status());
+    }
 
-        @SuppressWarnings("unchecked")
-        ActionListener<SearchResponse> listener = mock(ActionListener.class);
+    /** A server-side failure such as 503 is reported as 500, not passed through. */
+    public void testAServerSideFailureBecomesAnInternalError() {
+        answerSearch(client, null, new OpenSearchStatusException("unavailable", RestStatus.SERVICE_UNAVAILABLE));
+        assertEquals(RestStatus.INTERNAL_SERVER_ERROR, callerFailure().status());
+    }
+
+    /** A failure without a status is reported as 500. */
+    public void testAnUnexpectedFailureIsAServerError() {
+        answerSearch(client, null, new RuntimeException("boom"));
+        assertEquals(RestStatus.INTERNAL_SERVER_ERROR, callerFailure().status());
+    }
+
+    /** A failure thrown before the search is sent keeps the caller's status as well. */
+    public void testASynchronousRefusalKeepsItsStatus() {
+        doThrow(new OpenSearchSecurityException("no permissions", RestStatus.FORBIDDEN)).when(client)
+            .search(any(SearchRequest.class), any());
+        assertEquals(RestStatus.FORBIDDEN, callerFailure().status());
+    }
+
+    /** A missing searched index gives an empty response, also when the failure arrives wrapped. */
+    public void testAMissingSearchedIndexGivesAnEmptyResponse() {
+        answerSearch(client, null, new RemoteTransportException("remote", new IndexNotFoundException(QUERY_SET.getIndexName())));
+
+        ActionListener<SearchResponse> listener = listener();
         indicesManager.searchAsCaller(new SearchSourceBuilder(), QUERY_SET, listener);
 
         ArgumentCaptor<SearchResponse> response = ArgumentCaptor.forClass(SearchResponse.class);
@@ -94,35 +117,82 @@ public class SearchRelevanceIndicesManagerCallerSearchTests extends OpenSearchTe
         assertEquals(0, response.getValue().getHits().getHits().length);
     }
 
-    public void testAnUnexpectedFailureIsAServerError() {
-        answerSearch(client, null, new RuntimeException("boom"));
-
-        @SuppressWarnings("unchecked")
-        ActionListener<SearchResponse> listener = mock(ActionListener.class);
-        indicesManager.searchAsCaller(new SearchSourceBuilder(), QUERY_SET, listener);
-
-        ArgumentCaptor<Exception> failure = ArgumentCaptor.forClass(Exception.class);
-        verify(listener).onFailure(failure.capture());
-        assertEquals(RestStatus.INTERNAL_SERVER_ERROR, ((SearchRelevanceException) failure.getValue()).status());
+    /** A missing index that the caller's query reads, such as a terms lookup target, is the caller's 404. */
+    public void testAMissingLookupIndexIsNotFound() {
+        answerSearch(client, null, new IndexNotFoundException("lookup-target"));
+        assertEquals(RestStatus.NOT_FOUND, callerFailure().status());
     }
 
+    /** A source without a query matches all documents and keeps its other settings. */
+    public void testASourceWithoutAQuerySearchesAllDocuments() {
+        answerSearch(client, mock(SearchResponse.class), null);
+
+        indicesManager.searchAsCaller(new SearchSourceBuilder().size(5), QUERY_SET, listener());
+
+        ArgumentCaptor<SearchRequest> request = ArgumentCaptor.forClass(SearchRequest.class);
+        verify(client).search(request.capture(), any());
+        assertEquals(QueryBuilders.matchAllQuery(), request.getValue().source().query());
+        assertEquals(5, request.getValue().source().size());
+    }
+
+    /** A null source matches all documents. */
     public void testANullSourceSearchesAllDocuments() {
         answerSearch(client, mock(SearchResponse.class), null);
 
-        @SuppressWarnings("unchecked")
-        ActionListener<SearchResponse> listener = mock(ActionListener.class);
-        indicesManager.searchAsCaller(null, QUERY_SET, listener);
+        indicesManager.searchAsCaller(null, QUERY_SET, listener());
 
         ArgumentCaptor<SearchRequest> request = ArgumentCaptor.forClass(SearchRequest.class);
         verify(client).search(request.capture(), any());
         assertEquals(QueryBuilders.matchAllQuery(), request.getValue().source().query());
     }
 
-    public void testASystemIndexCannotBeSearchedAsTheCaller() {
-        @SuppressWarnings("unchecked")
-        ActionListener<SearchResponse> listener = mock(ActionListener.class);
-        expectThrows(IllegalArgumentException.class, () -> indicesManager.searchAsCaller(new SearchSourceBuilder(), EXPERIMENT, listener));
+    /** A system index is refused through the listener, and nothing is searched. */
+    public void testASystemIndexIsRefusedThroughTheListener() {
+        ActionListener<SearchResponse> listener = listener();
+        indicesManager.searchAsCaller(new SearchSourceBuilder(), EXPERIMENT, listener);
+
+        ArgumentCaptor<Exception> failure = ArgumentCaptor.forClass(Exception.class);
+        verify(listener).onFailure(failure.capture());
+        assertEquals(RestStatus.INTERNAL_SERVER_ERROR, ((SearchRelevanceException) failure.getValue()).status());
         verify(client, never()).search(any(SearchRequest.class), any());
+    }
+
+    /** A listener that throws on the response is not called a second time with a failure. */
+    public void testTheListenerIsCalledOnceWhenItThrows() {
+        answerSearch(client, mock(SearchResponse.class), null);
+        ActionListener<SearchResponse> listener = listener();
+        doThrow(new IllegalStateException("listener failed")).when(listener).onResponse(any());
+
+        indicesManager.searchAsCaller(new SearchSourceBuilder(), QUERY_SET, listener);
+
+        verify(listener).onResponse(any());
+        verify(listener, never()).onFailure(any());
+    }
+
+    /** When the plugin's own search is refused, that is a server fault, so it stays 500. */
+    public void testThePluginSearchReportsARefusalAsAServerError() {
+        answerSearch(pluginClient, null, new OpenSearchSecurityException("no permissions", RestStatus.FORBIDDEN));
+
+        ActionListener<SearchResponse> listener = listener();
+        indicesManager.listDocsBySearchRequest(new SearchSourceBuilder(), QUERY_SET, listener);
+
+        ArgumentCaptor<Exception> failure = ArgumentCaptor.forClass(Exception.class);
+        verify(listener).onFailure(failure.capture());
+        assertEquals(RestStatus.INTERNAL_SERVER_ERROR, ((SearchRelevanceException) failure.getValue()).status());
+        verify(client, never()).search(any(SearchRequest.class), any());
+    }
+
+    private SearchRelevanceException callerFailure() {
+        ActionListener<SearchResponse> listener = listener();
+        indicesManager.searchAsCaller(new SearchSourceBuilder(), QUERY_SET, listener);
+        ArgumentCaptor<Exception> failure = ArgumentCaptor.forClass(Exception.class);
+        verify(listener).onFailure(failure.capture());
+        return (SearchRelevanceException) failure.getValue();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ActionListener<SearchResponse> listener() {
+        return mock(ActionListener.class);
     }
 
     @SuppressWarnings("unchecked")

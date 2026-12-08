@@ -618,42 +618,6 @@ public class SearchRelevanceIndicesManager {
         final SearchRelevanceIndices index,
         final ActionListener<SearchResponse> listener
     ) {
-        listDocs(searchSourceBuilder, index, listener, pluginClient);
-        return null;
-    }
-
-    /**
-     * Runs a caller's search on a non-system index with the caller's own permissions.
-     * Every index the search reads, including documents it fetches while it is rewritten, is checked against the caller.
-     *
-     * @param searchSourceBuilder the caller's search; null or a missing query matches all documents
-     * @param index the index to search; must not be a system index
-     * @param listener receives the response, or an empty response when the index does not exist
-     * @throws IllegalArgumentException when the index is a system index, which the caller cannot search directly
-     */
-    public void searchAsCaller(
-        final SearchSourceBuilder searchSourceBuilder,
-        final SearchRelevanceIndices index,
-        final ActionListener<SearchResponse> listener
-    ) {
-        if (index.isSystemIndex()) {
-            throw new IllegalArgumentException(
-                "System index [" + index.getIndexName() + "] cannot be searched with the caller's permissions"
-            );
-        }
-        SearchSourceBuilder source = searchSourceBuilder == null ? new SearchSourceBuilder() : searchSourceBuilder;
-        if (source.query() == null) {
-            source.query(QueryBuilders.matchAllQuery());
-        }
-        listDocs(source, index, listener, client);
-    }
-
-    private void listDocs(
-        final SearchSourceBuilder searchSourceBuilder,
-        final SearchRelevanceIndices index,
-        final ActionListener<SearchResponse> listener,
-        final Client searchClient
-    ) {
         SearchOperationContext searchOperationContext = SearchOperationContext.builder()
             .searchSourceBuilder(searchSourceBuilder)
             .index(index)
@@ -661,36 +625,103 @@ public class SearchRelevanceIndicesManager {
         BiConsumer<SearchOperationContext, ActionListener<?>> action = (context, actionListener) -> {
             @SuppressWarnings("unchecked")
             ActionListener<SearchResponse> typedListener = (ActionListener<SearchResponse>) actionListener;
-            SearchRequest searchRequest = new SearchRequest(context.getIndex().getIndexName());
-            searchRequest.source(context.getSearchSourceBuilder());
-            try {
-                searchClient.search(searchRequest, new ActionListener<SearchResponse>() {
-                    @Override
-                    public void onResponse(SearchResponse response) {
-                        log.info("Successfully list documents with search request [{}]", searchRequest);
-                        typedListener.onResponse(response);
-                    }
-
-                    @Override
-                    public void onFailure(Exception e) {
-                        if (e instanceof IndexNotFoundException) {
-                            typedListener.onResponse(emptySearchResponse());
-                        } else {
-                            typedListener.onFailure(new SearchRelevanceException("Failed to list documents", e, failureStatus(e)));
-                        }
-                    }
-                });
-            } catch (Exception e) {
-                typedListener.onFailure(new SearchRelevanceException("Failed to list docs", e, RestStatus.INTERNAL_SERVER_ERROR));
-            }
+            search(context.getSearchSourceBuilder(), context.getIndex(), typedListener, pluginClient, false);
         };
         executeAction(listener, searchOperationContext, action);
+        return null;
     }
 
-    /** Keeps a refusal or a bad request as the caller's error, and reports anything else as a server error. */
-    private static RestStatus failureStatus(Exception e) {
+    /**
+     * Runs a caller's search on a non-system index with the caller's own permissions.
+     * Every index the search reads, including documents it fetches while it is rewritten, is checked against the caller.
+     * The index is not created here: a caller's search only reads, and a missing index gives an empty response.
+     *
+     * @param searchSourceBuilder the caller's search; null or a missing query matches all documents
+     * @param index the index to search; a system index is refused, because the caller cannot search it directly
+     * @param listener receives the response, an empty response when the index does not exist, or the failure
+     */
+    public void searchAsCaller(
+        final SearchSourceBuilder searchSourceBuilder,
+        final SearchRelevanceIndices index,
+        final ActionListener<SearchResponse> listener
+    ) {
+        if (index.isSystemIndex()) {
+            listener.onFailure(
+                new SearchRelevanceException(
+                    "System index [" + index.getIndexName() + "] cannot be searched with the caller's permissions",
+                    RestStatus.INTERNAL_SERVER_ERROR
+                )
+            );
+            return;
+        }
+        SearchSourceBuilder source = searchSourceBuilder == null ? new SearchSourceBuilder() : searchSourceBuilder;
+        if (source.query() == null) {
+            source.query(QueryBuilders.matchAllQuery());
+        }
+        search(source, index, listener, client, true);
+    }
+
+    /**
+     * Gives the status a caller sees for a failed search of its own: a client error keeps its status, and any
+     * other failure is a server error.
+     *
+     * @param e the failure
+     * @return the status to report to the caller
+     */
+    public static RestStatus callerFailureStatus(Exception e) {
         RestStatus status = ExceptionsHelper.status(e);
         return status.getStatus() < 500 ? status : RestStatus.INTERNAL_SERVER_ERROR;
+    }
+
+    private void search(
+        final SearchSourceBuilder source,
+        final SearchRelevanceIndices index,
+        final ActionListener<SearchResponse> listener,
+        final Client searchClient,
+        final boolean asCaller
+    ) {
+        ActionListener<SearchResponse> once = ActionListener.notifyOnce(listener);
+        String indexName = index.getIndexName();
+        SearchRequest searchRequest = new SearchRequest(indexName).source(source);
+        try {
+            searchClient.search(searchRequest, new ActionListener<SearchResponse>() {
+                @Override
+                public void onResponse(SearchResponse response) {
+                    log.debug("Listed documents of index [{}]", indexName);
+                    once.onResponse(response);
+                }
+
+                @Override
+                public void onFailure(Exception e) {
+                    if (isMissingIndex(e, indexName)) {
+                        once.onResponse(emptySearchResponse());
+                    } else {
+                        once.onFailure(listFailure(indexName, e, asCaller));
+                    }
+                }
+            });
+        } catch (Exception e) {
+            once.onFailure(listFailure(indexName, e, asCaller));
+        }
+    }
+
+    /** A failure of the plugin's own search is a server fault; only a caller's search keeps a client error status. */
+    private static SearchRelevanceException listFailure(String indexName, Exception e, boolean asCaller) {
+        RestStatus status = asCaller ? callerFailureStatus(e) : RestStatus.INTERNAL_SERVER_ERROR;
+        if (status.getStatus() < 500) {
+            log.debug("Search of index [{}] failed with status [{}]", indexName, status, e);
+        } else {
+            log.warn("Search of index [{}] failed with status [{}]", indexName, status, e);
+        }
+        return new SearchRelevanceException("Failed to list documents", e, status);
+    }
+
+    /** Only the searched index counts as missing; a lookup on another missing index is the caller's error. */
+    private static boolean isMissingIndex(Exception e, String indexName) {
+        Throwable cause = ExceptionsHelper.unwrapCause(e);
+        return cause instanceof IndexNotFoundException notFound
+            && notFound.getIndex() != null
+            && indexName.equals(notFound.getIndex().getName());
     }
 
     private static SearchResponse emptySearchResponse() {

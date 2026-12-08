@@ -30,13 +30,14 @@ import org.opensearch.client.Response;
 import org.opensearch.client.ResponseException;
 import org.opensearch.client.RestClient;
 import org.opensearch.searchrelevance.BaseSearchRelevanceIT;
+import org.opensearch.searchrelevance.indices.SearchRelevanceIndices;
 import org.opensearch.test.OpenSearchIntegTestCase;
 
 import com.carrotsearch.randomizedtesting.annotations.ThreadLeakScope;
 
 /**
  * Checks that the query set, judgment and search configuration search APIs run with the caller's own index permissions,
- * and that the experiment search refuses queries that read other documents.
+ * and that the experiment search accepts only the parts of a search it needs.
  */
 @ThreadLeakScope(ThreadLeakScope.Scope.NONE)
 @OpenSearchIntegTestCase.ClusterScope(scope = OpenSearchIntegTestCase.Scope.SUITE)
@@ -45,6 +46,7 @@ public class SearchWithCallerPermissionsIT extends BaseSearchRelevanceIT {
     private static final String PASSWORD = "Caller-Search-Passw0rd!";
     private static final String READER = "sr_reader";
     private static final String NO_INDEX_READ = "sr_no_index_read";
+    private static final String LOOKUP_READER = "sr_lookup_reader";
     private static final String OTHER_INDEX = "caller-search-other";
     private static final String TERMS_LOOKUP = "{\"query\":{\"terms\":{\"name\":{\"index\":\""
         + OTHER_INDEX
@@ -79,6 +81,10 @@ public class SearchWithCallerPermissionsIT extends BaseSearchRelevanceIT {
         admin("POST", "search-relevance-*/_refresh", null, false);
         role(READER, "[{\"index_patterns\":[\"search-relevance-*\"],\"allowed_actions\":[\"indices:data/read/*\"]}]");
         role(NO_INDEX_READ, "[]");
+        role(
+            LOOKUP_READER,
+            "[{\"index_patterns\":[\"search-relevance-*\",\"caller-search-*\"],\"allowed_actions\":[\"indices:data/read/*\"]}]"
+        );
     }
 
     /** A caller who can read the plugin's indices gets the query sets that match. */
@@ -115,12 +121,73 @@ public class SearchWithCallerPermissionsIT extends BaseSearchRelevanceIT {
         assertEquals(403, lookup.getResponse().getStatusLine().getStatusCode());
     }
 
-    /** The experiment search runs on a system index as the plugin, so it refuses a query that reads other documents. */
-    public void testTheExperimentSearchRefusesATermsLookup() throws Exception {
+    /** A caller who can also read the lookup index gets the matching query set, so the lookup runs as the caller. */
+    @SuppressWarnings("unchecked")
+    public void testATermsLookupOnAnIndexTheCallerCanReadSucceeds() throws Exception {
         prepare();
-        ResponseException e = expectThrows(ResponseException.class, () -> as(READER, "POST", EXPERIMENTS_URI + "/_search", TERMS_LOOKUP));
-        assertEquals(400, e.getResponse().getStatusLine().getStatusCode());
-        Response plain = as(READER, "POST", EXPERIMENTS_URI + "/_search", "{\"query\":{\"match_all\":{}}}");
+        Response response = as(LOOKUP_READER, "POST", QUERYSETS_URL + "/_search", TERMS_LOOKUP);
+        assertEquals(200, response.getStatusLine().getStatusCode());
+        List<Map<String, Object>> hits = hits(response);
+        assertFalse(hits.isEmpty());
+        for (Map<String, Object> hit : hits) {
+            assertEquals("alpha", ((Map<String, Object>) hit.get("_source")).get("name"));
+        }
+    }
+
+    /** A terms lookup on a missing index is the caller's 404, not an empty result. */
+    public void testATermsLookupOnAMissingIndexIsNotFound() throws Exception {
+        prepare();
+        String missingLookup = TERMS_LOOKUP.replace(OTHER_INDEX, "caller-search-missing");
+        ResponseException e = expectThrows(
+            ResponseException.class,
+            () -> as(LOOKUP_READER, "POST", QUERYSETS_URL + "/_search", missingLookup)
+        );
+        assertEquals(404, e.getResponse().getStatusLine().getStatusCode());
+    }
+
+    /** Each search API returns the documents of its own index and of no other. */
+    public void testEachApiReturnsItsOwnDocuments() throws Exception {
+        prepare();
+        Map<String, SearchRelevanceIndices> apis = Map.of(
+            QUERYSETS_URL,
+            SearchRelevanceIndices.QUERY_SET,
+            JUDGMENTS_URL,
+            SearchRelevanceIndices.JUDGMENT,
+            SEARCH_CONFIGURATIONS_URL,
+            SearchRelevanceIndices.SEARCH_CONFIGURATION
+        );
+        for (Map.Entry<String, SearchRelevanceIndices> api : apis.entrySet()) {
+            Response response = as(READER, "POST", api.getKey() + "/_search", "{}");
+            assertEquals(api.getKey(), 200, response.getStatusLine().getStatusCode());
+            List<Map<String, Object>> hits = hits(response);
+            assertFalse(api.getKey(), hits.isEmpty());
+            for (Map<String, Object> hit : hits) {
+                assertEquals(api.getKey(), api.getValue().getIndexName(), hit.get("_index"));
+            }
+        }
+    }
+
+    /** The experiment search runs on a system index as the plugin, so it refuses every part of a search it does not need. */
+    public void testTheExperimentSearchRefusesPartsOutsideTheAllowlist() throws Exception {
+        prepare();
+        List<String> refused = List.of(
+            TERMS_LOOKUP,
+            "{\"post_filter\":{\"match_all\":{}}}",
+            "{\"aggs\":{\"f\":{\"filter\":{\"match_all\":{}}}}}",
+            "{\"query\":{\"match_all\":{}},\"search_pipeline\":{\"request_processors\":[{\"filter_query\":"
+                + "{\"query\":{\"match_all\":{}}}}]}}",
+            "{\"query\":{\"template\":{\"match_all\":{}}}}"
+        );
+        for (String body : refused) {
+            ResponseException e = expectThrows(ResponseException.class, () -> as(READER, "POST", EXPERIMENTS_URI + "/_search", body));
+            assertEquals(body, 400, e.getResponse().getStatusLine().getStatusCode());
+        }
+        Response plain = as(
+            READER,
+            "POST",
+            EXPERIMENTS_URI + "/_search",
+            "{\"query\":{\"bool\":{\"must\":[{\"term\":{\"status\":\"COMPLETED\"}}]}},\"size\":10}"
+        );
         assertEquals(200, plain.getStatusLine().getStatusCode());
     }
 

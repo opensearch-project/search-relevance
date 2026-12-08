@@ -28,6 +28,7 @@ import org.opensearch.searchrelevance.exception.SearchRelevanceException;
 import org.opensearch.test.OpenSearchTestCase;
 import org.opensearch.transport.TransportService;
 
+/** Tests that the experiment search API checks the caller's source before it searches. */
 public class SearchExperimentTransportActionTests extends OpenSearchTestCase {
 
     @Mock
@@ -49,6 +50,7 @@ public class SearchExperimentTransportActionTests extends OpenSearchTestCase {
         transportAction = new SearchExperimentTransportAction(transportService, actionFilters, experimentDao);
     }
 
+    /** An accepted source goes to the DAO and its response reaches the listener. */
     public void testDoExecute_withSourceBuilder_callsDaoAndResponds() {
         SearchSourceBuilder builder = new SearchSourceBuilder();
         SearchRequest request = new SearchRequest().source(builder);
@@ -65,6 +67,7 @@ public class SearchExperimentTransportActionTests extends OpenSearchTestCase {
         verify(listener).onResponse(searchResponse);
     }
 
+    /** A request without a source sends an empty source to the DAO. */
     public void testDoExecute_withoutSourceBuilder_constructsDefault() {
         SearchRequest request = new SearchRequest(); // no source set
 
@@ -82,6 +85,7 @@ public class SearchExperimentTransportActionTests extends OpenSearchTestCase {
         verify(listener).onResponse(searchResponse);
     }
 
+    /** An exception thrown by the DAO is reported as 500. */
     public void testDoExecute_whenDaoThrows_returnsFailure() {
         SearchSourceBuilder builder = new SearchSourceBuilder();
         SearchRequest request = new SearchRequest().source(builder);
@@ -97,6 +101,7 @@ public class SearchExperimentTransportActionTests extends OpenSearchTestCase {
         assertEquals(RestStatus.INTERNAL_SERVER_ERROR, ((SearchRelevanceException) exception).status());
     }
 
+    /** A terms lookup is refused with 400 and nothing is searched. */
     public void testDoExecute_withATermsLookup_refusesWithoutSearching() {
         SearchSourceBuilder builder = new SearchSourceBuilder().query(
             new org.opensearch.index.query.TermsQueryBuilder("name", new org.opensearch.indices.TermsLookup("other", "1", "vals"))
@@ -108,6 +113,18 @@ public class SearchExperimentTransportActionTests extends OpenSearchTestCase {
         verify(listener).onFailure(captor.capture());
         assertTrue(captor.getValue() instanceof SearchRelevanceException);
         assertEquals(RestStatus.BAD_REQUEST, ((SearchRelevanceException) captor.getValue()).status());
+        assertTrue(captor.getValue().getMessage().contains("terms query with a lookup"));
+        org.mockito.Mockito.verifyNoInteractions(experimentDao);
+    }
+
+    /** A refusal reaches the listener once, even when the listener throws. */
+    public void testDoExecute_whenTheListenerThrowsOnARefusal_callsItOnce() {
+        SearchSourceBuilder builder = new SearchSourceBuilder().postFilter(org.opensearch.index.query.QueryBuilders.matchAllQuery());
+        doThrow(new IllegalStateException("listener failed")).when(listener).onFailure(any());
+
+        expectThrows(IllegalStateException.class, () -> transportAction.doExecute(null, new SearchRequest().source(builder), listener));
+
+        verify(listener, org.mockito.Mockito.times(1)).onFailure(any());
         org.mockito.Mockito.verifyNoInteractions(experimentDao);
     }
 }

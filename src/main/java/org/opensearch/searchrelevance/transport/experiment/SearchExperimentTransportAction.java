@@ -7,6 +7,8 @@
  */
 package org.opensearch.searchrelevance.transport.experiment;
 
+import java.util.Optional;
+
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.opensearch.action.search.SearchRequest;
@@ -19,7 +21,7 @@ import org.opensearch.core.rest.RestStatus;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.searchrelevance.dao.ExperimentDao;
 import org.opensearch.searchrelevance.exception.SearchRelevanceException;
-import org.opensearch.searchrelevance.utils.DocumentFetchCheck;
+import org.opensearch.searchrelevance.utils.ExperimentSearchCheck;
 import org.opensearch.tasks.Task;
 import org.opensearch.transport.TransportService;
 
@@ -31,10 +33,8 @@ public class SearchExperimentTransportAction extends HandledTransportAction<Sear
 
     private static final Logger LOGGER = LogManager.getLogger(SearchExperimentTransportAction.class);
 
-    /** Returned for a search that reads other documents, such as a terms lookup, more_like_this with documents or suggestions. */
-    static final String DOCUMENT_FETCH_MESSAGE =
-        "The experiment search does not support queries that read other documents, such as a terms lookup, "
-            + "more_like_this with documents, an indexed shape, wrapper, percolate, has_child, has_parent or suggestions";
+    /** Starts the message for a search source with a part the experiment search does not accept. */
+    static final String REFUSED_PART_MESSAGE = "The experiment search does not support ";
 
     @Inject
     public SearchExperimentTransportAction(TransportService transportService, ActionFilters actionFilters, ExperimentDao experimentDao) {
@@ -44,17 +44,24 @@ public class SearchExperimentTransportAction extends HandledTransportAction<Sear
 
     @Override
     protected void doExecute(Task task, SearchRequest request, ActionListener<SearchResponse> listener) {
+        ActionListener<SearchResponse> once = ActionListener.notifyOnce(listener);
+        SearchSourceBuilder sourceBuilder = request.source() == null ? new SearchSourceBuilder() : request.source();
+        // Experiments live in a system index, so this search runs with the plugin's permissions.
+        Optional<String> refusedPart = ExperimentSearchCheck.refusedPart(sourceBuilder);
+        if (refusedPart.isPresent()) {
+            once.onFailure(
+                new SearchRelevanceException(
+                    REFUSED_PART_MESSAGE + refusedPart.get() + "; use query, from, size, sort, _source, track_total_hits or timeout",
+                    RestStatus.BAD_REQUEST
+                )
+            );
+            return;
+        }
         try {
-            SearchSourceBuilder sourceBuilder = request.source() == null ? new SearchSourceBuilder() : request.source();
-            // Experiments live in a system index, so this search runs as the plugin subject, which must not read other indices.
-            if (DocumentFetchCheck.sourceContainsDocumentFetch(sourceBuilder)) {
-                listener.onFailure(new SearchRelevanceException(DOCUMENT_FETCH_MESSAGE, RestStatus.BAD_REQUEST));
-                return;
-            }
-            experimentDao.listExperiment(sourceBuilder, listener);
+            experimentDao.listExperiment(sourceBuilder, once);
         } catch (Exception e) {
             LOGGER.error("Failed to process search experiment request", e);
-            listener.onFailure(new SearchRelevanceException("Failed to search Experiment", e, RestStatus.INTERNAL_SERVER_ERROR));
+            once.onFailure(new SearchRelevanceException("Failed to search Experiment", e, RestStatus.INTERNAL_SERVER_ERROR));
         }
     }
 }

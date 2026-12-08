@@ -11,7 +11,7 @@ Inspired from [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Bug Fixes
 - Run the judgment retry on the generic thread pool so it no longer blocks a transport thread ([#656](https://github.com/opensearch-project/search-relevance/pull/656))
-- Run the query set, judgment and search configuration search APIs with the caller's own index permissions, and refuse experiment searches with queries that read other documents, such as a terms lookup
+- Run the query set, judgment and search configuration search APIs with the caller's own index permissions, and accept only query, from, size, sort, _source, track_total_hits and timeout in experiment searches, with core query types
 
 ### Infrastructure
 - Add SPDX license header checker and missing headers ([#574](https://github.com/opensearch-project/search-relevance/pull/574))
