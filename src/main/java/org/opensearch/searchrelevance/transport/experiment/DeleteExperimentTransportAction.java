@@ -7,6 +7,9 @@
  */
 package org.opensearch.searchrelevance.transport.experiment;
 
+import java.util.function.Consumer;
+
+import org.opensearch.ExceptionsHelper;
 import org.opensearch.action.delete.DeleteResponse;
 import org.opensearch.action.support.ActionFilters;
 import org.opensearch.action.support.HandledTransportAction;
@@ -14,6 +17,7 @@ import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.inject.Inject;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.rest.RestStatus;
+import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.index.reindex.BulkByScrollResponse;
 import org.opensearch.searchrelevance.dao.EvaluationResultDao;
 import org.opensearch.searchrelevance.dao.ExperimentDao;
@@ -60,7 +64,9 @@ public class DeleteExperimentTransportAction extends HandledTransportAction<Open
     }
 
     @Override
-    protected void doExecute(Task task, OpenSearchDocRequest request, ActionListener<DeleteResponse> listener) {
+    protected void doExecute(Task task, OpenSearchDocRequest request, ActionListener<DeleteResponse> requestListener) {
+        // Each path ends in one response, also when a step throws after an earlier one answered.
+        ActionListener<DeleteResponse> listener = ActionListener.notifyOnce(requestListener);
         try {
             String experimentId = request.getId();
             if (experimentId == null || experimentId.trim().isEmpty()) {
@@ -68,51 +74,110 @@ public class DeleteExperimentTransportAction extends HandledTransportAction<Open
                 return;
             }
 
-            // 1. Delete Experiment. It can be possible that experiment ran into error and there are no entries in evaluation-results,
-            // variants etc.
-            experimentDao.deleteExperiment(experimentId, listener);
-
-            // 2 and 3. Delete the evaluation results and experiment variants of the experiment. The response comes from the
-            // experiment delete above, so these only log what they could not delete: answering the listener here as well
-            // would send a second response. A missing index also ends here as a failure.
-            evaluationResultDao.deleteEvaluationResultByExperimentId(experimentId, logFailures("evaluation results", experimentId));
-            experimentVariantDao.deleteExperimentVariantByExperimentId(experimentId, logFailures("experiment variants", experimentId));
-
-            // 4. Delete schedule jobs corresponding to the experiment.
-            scheduledJobsDao.deleteScheduledJob(experimentId, new ActionListener<>() {
-                @Override
-                public void onResponse(DeleteResponse deleteResponse) {}
-
-                @Override
-                public void onFailure(Exception e) {
-                    log.error("Failed to delete schedule job for the experiment [{}]", experimentId, e);
-                }
-            });
-
-            // 5. Delete scheduled experiment history corresponding to the experiment.
-            scheduledExperimentHistoryDao.deleteScheduledExperimentHistoryByExperimentId(experimentId, new ActionListener<>() {
-                @Override
-                public void onResponse(BulkByScrollResponse bulkByScrollResponse) {}
-
-                @Override
-                public void onFailure(Exception e) {
-                    log.error("Failed to delete schedule experiment history for the experiment [{}]", experimentId, e);
-                }
-            });
+            // The evaluation results and the experiment variants are deleted first, and the experiment only after both
+            // succeeded. If either fails, the request fails and the experiment stays, so a retry of the delete runs the
+            // cleanup again instead of leaving results and variants of an experiment that no longer exists.
+            deleteCleanup(
+                "evaluation results",
+                experimentId,
+                l -> evaluationResultDao.deleteEvaluationResultByExperimentId(experimentId, l),
+                listener,
+                () -> deleteCleanup(
+                    "experiment variants",
+                    experimentId,
+                    l -> experimentVariantDao.deleteExperimentVariantByExperimentId(experimentId, l),
+                    listener,
+                    () -> deleteExperimentAndSchedule(experimentId, listener)
+                )
+            );
         } catch (Exception e) {
             listener.onFailure(e);
         }
     }
 
-    private ActionListener<BulkByScrollResponse> logFailures(String what, String experimentId) {
-        return ActionListener.wrap(response -> {
-            if (hasBulkFailures(response)) {
-                log.error("Failed to delete the {} of experiment [{}]: {}", what, experimentId, response.getBulkFailures());
+    private void deleteExperimentAndSchedule(String experimentId, ActionListener<DeleteResponse> listener) {
+        experimentDao.deleteExperiment(experimentId, listener);
+
+        // The schedule of the experiment is removed once its documents are gone; a failure here is only logged, as before.
+        scheduledJobsDao.deleteScheduledJob(experimentId, new ActionListener<>() {
+            @Override
+            public void onResponse(DeleteResponse deleteResponse) {}
+
+            @Override
+            public void onFailure(Exception e) {
+                log.error("Failed to delete schedule job for the experiment [{}]", experimentId, e);
             }
-            if (hasSearchFailures(response)) {
-                log.error("Failed to delete the {} of experiment [{}]: {}", what, experimentId, response.getSearchFailures());
+        });
+        scheduledExperimentHistoryDao.deleteScheduledExperimentHistoryByExperimentId(experimentId, new ActionListener<>() {
+            @Override
+            public void onResponse(BulkByScrollResponse bulkByScrollResponse) {}
+
+            @Override
+            public void onFailure(Exception e) {
+                log.error("Failed to delete schedule experiment history for the experiment [{}]", experimentId, e);
             }
-        }, e -> log.error("Failed to delete the {} of experiment [{}]", what, experimentId, e));
+        });
+    }
+
+    /**
+     * Runs one cleanup delete by query, then {@code next} if it deleted everything it found. A request failure, a timeout,
+     * or a listed bulk or search failure fails {@code listener} instead. A missing index has nothing to delete.
+     */
+    private void deleteCleanup(
+        String what,
+        String experimentId,
+        Consumer<ActionListener<BulkByScrollResponse>> delete,
+        ActionListener<DeleteResponse> listener,
+        Runnable next
+    ) {
+        delete.accept(new ActionListener<>() {
+            @Override
+            public void onResponse(BulkByScrollResponse response) {
+                String failure = describeFailure(response);
+                if (failure != null) {
+                    log.error("Failed to delete the {} of experiment [{}], so the experiment is kept: {}", what, experimentId, failure);
+                    listener.onFailure(
+                        new SearchRelevanceException(
+                            "Failed to delete the " + what + " of experiment [" + experimentId + "]: " + failure,
+                            RestStatus.INTERNAL_SERVER_ERROR
+                        )
+                    );
+                    return;
+                }
+                runNext(next, listener);
+            }
+
+            @Override
+            public void onFailure(Exception e) {
+                if (ExceptionsHelper.unwrapCause(e) instanceof IndexNotFoundException) {
+                    runNext(next, listener);
+                    return;
+                }
+                log.error("Failed to delete the {} of experiment [{}], so the experiment is kept", what, experimentId, e);
+                listener.onFailure(e);
+            }
+        });
+    }
+
+    private void runNext(Runnable next, ActionListener<DeleteResponse> listener) {
+        try {
+            next.run();
+        } catch (Exception e) {
+            listener.onFailure(e);
+        }
+    }
+
+    private String describeFailure(BulkByScrollResponse response) {
+        if (response.isTimedOut()) {
+            return "the delete timed out";
+        }
+        if (hasBulkFailures(response)) {
+            return String.valueOf(response.getBulkFailures());
+        }
+        if (hasSearchFailures(response)) {
+            return String.valueOf(response.getSearchFailures());
+        }
+        return null;
     }
 
     private boolean hasBulkFailures(BulkByScrollResponse bulkByScrollResponse) {

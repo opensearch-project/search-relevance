@@ -102,10 +102,13 @@ public class PluginOwnedIndexAccessSecurityIT extends BaseSearchRelevanceIT {
         }
 
         Response response = asUser("DELETE", EXPERIMENTS_URI + "/" + EXPERIMENT_ID, null);
-        assertNotEquals("the user may delete experiments: " + body(response), 403, response.getStatusLine().getStatusCode());
+        // The results and variants are deleted before the experiment, and a failed cleanup fails the request. No
+        // experiment document was created here, so the experiment delete itself answers 404 once the cleanup succeeded.
+        int status = response.getStatusLine().getStatusCode();
+        assertTrue("the cleanup succeeded and the experiment delete answered: " + body(response), status == 200 || status == 404);
 
-        // The results and variants are deleted after the response, and a failed delete is only logged. A failed
-        // scroll clear at the end of the delete is only logged too, so this test cannot see it.
+        // The deletes do not refresh, so the counts are polled. A failed scroll clear at the end of a delete by query is
+        // only logged, so this test cannot see it.
         assertBusy(() -> {
             for (SearchRelevanceIndices index : List.of(
                 SearchRelevanceIndices.EVALUATION_RESULT,

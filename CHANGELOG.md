@@ -10,6 +10,7 @@ Inspired from [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - Register the scheduled experiment jobs and history indices as system indices. ([#638](https://github.com/opensearch-project/search-relevance/pull/638))
 
 ### Bug Fixes
+- Let a user with the search relevance permissions but no permissions on the plugin's indices delete experiments and update judgment ratings: the experiment's evaluation results and variants are now deleted before the experiment, and a failed cleanup fails the delete so a retry can finish it ([#663](https://github.com/opensearch-project/search-relevance/pull/663))
 - Run the judgment retry on the generic thread pool so it no longer blocks a transport thread ([#656](https://github.com/opensearch-project/search-relevance/pull/656))
 
 ### Infrastructure
@@ -26,4 +27,3 @@ Inspired from [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 ### Refactoring
 * Run search relevance index operations as the plugin subject instead of stashing the thread context ([#612](https://github.com/opensearch-project/search-relevance/pull/612))
 * Stop clearing the thread context in the scheduled experiment job runner, as job-scheduler now runs every job in a clean context ([#643](https://github.com/opensearch-project/search-relevance/pull/643))
-* Run the remaining delete by query and document reads on plugin indices as the plugin subject, and answer an experiment delete once ([#663](https://github.com/opensearch-project/search-relevance/pull/663))
