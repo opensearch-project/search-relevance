@@ -11,6 +11,8 @@
 # You can now exercise all the capabilities of Hybrid Optimizer!
 #
 # Prerequisites: OpenSearch 3.10 or newer with SRW and UBI plugins installed
+# The embedding model needs more heap than the ./gradlew run default of 512 MB, so start with
+#   ./gradlew run -Dtests.heap.size=4g
 #
 # Optional arguments:
 #   --skip-ecommerce          Skip deleting and re-loading the ecommerce index
@@ -129,19 +131,24 @@ echo -e "${MAJOR}Waiting for the model to be deployed.${RESET}"
 # Reset attempts
 attempts=0
 
-while [[ "$(curl -s "$OPENSEARCH_URL/_plugins/_ml/tasks/$task_id" | jq -r '.state')" != "COMPLETED" && $attempts -lt $max_attempts ]]; do
+deploy_state=""
+while [[ $attempts -lt $max_attempts ]]; do
+    deploy_state=$(curl -s "$OPENSEARCH_URL/_plugins/_ml/tasks/$deploy_task_id" | jq -r '.state')
+    if [[ "$deploy_state" == "COMPLETED" || "$deploy_state" == "FAILED" ]]; then
+        break
+    fi
     echo "Waiting for task to complete... attempt $((attempts + 1))/$max_attempts"
     sleep 5
     attempts=$((attempts + 1))
 done
 
-if [[ $attempts -ge $max_attempts ]]; then
-    echo "Limit of attempts reached. Something went wrong with deploying the model. Check OpenSearch logs."
-else
-    response=$(curl -s "$OPENSEARCH_URL/_plugins/_ml/tasks/$task_id")
-    model_id=$(echo "$response" | jq -r '.model_id')
-    echo "Task completed successfully! Model deployed with id: $model_id"
+if [[ "$deploy_state" != "COMPLETED" ]]; then
+    echo "Error: model deployment did not complete (task state: $deploy_state)."
+    curl -s "$OPENSEARCH_URL/_plugins/_ml/tasks/$deploy_task_id" | jq -r '.error // empty'
+    echo "A common cause is the ML memory circuit breaker on a small heap. Try restarting OpenSearch with ./gradlew run -Dtests.heap.size=4g"
+    exit 1
 fi
+echo "Task completed successfully! Model deployed with id: $model_id"
 
 # Check state of deployed model
 attempts=0
@@ -153,6 +160,7 @@ done
 
 if [[ $attempts -ge $max_attempts ]]; then
     echo "Limit of attempts reached. Something went wrong with deploying the model. Check OpenSearch logs."
+    exit 1
 else
     echo "Task completed successfully! Model deployment successful with model id: $model_id"
 fi
@@ -197,8 +205,10 @@ if [ "$SKIP_ECOMMERCE" = false ]; then
   TOTAL_LINES=$(wc -l < "$ECOMMERCE_DATA_FILE")
   echo "Total lines in file: $TOTAL_LINES"
 
-  # Calculate number of chunks (50000 lines per chunk)
-  CHUNK_SIZE=50000
+  # Calculate number of chunks. Each product is two lines (action + document), and each
+  # product queues an embedding job on the ML predict thread pool (queue size 10,000).
+  # Keep chunks well under that, or the excess documents are rejected with HTTP 429.
+  CHUNK_SIZE=10000
   CHUNKS=$(( (TOTAL_LINES + CHUNK_SIZE - 1) / CHUNK_SIZE ))
   echo "Will process file in $CHUNKS chunks of $CHUNK_SIZE lines each"
 
@@ -215,16 +225,29 @@ if [ "$SKIP_ECOMMERCE" = false ]; then
     LINES_TO_PROCESS=$(( END_LINE - START_LINE + 1 ))
     echo "Processing chunk $((i+1))/$CHUNKS: lines $START_LINE-$END_LINE ($LINES_TO_PROCESS lines)"
 
-    # Use sed to extract the chunk and pipe to curl for indexing
-    sed -n "${START_LINE},${END_LINE}p" "$ECOMMERCE_DATA_FILE" | \
-      curl -s -o /dev/null -w "%{http_code}" -X POST "$OPENSEARCH_URL/ecommerce/_bulk?pipeline=embeddings-pipeline" \
-      -H 'Content-Type: application/x-ndjson' --data-binary @-
+    # Use sed to extract the chunk and pipe to curl for indexing. A bulk request returns
+    # HTTP 200 even when individual documents fail, so check each item's status.
+    BULK_RESPONSE=$(sed -n "${START_LINE},${END_LINE}p" "$ECOMMERCE_DATA_FILE" | \
+      curl -s -X POST "$OPENSEARCH_URL/ecommerce/_bulk?pipeline=embeddings-pipeline" \
+      -H 'Content-Type: application/x-ndjson' --data-binary @-)
+    CHUNK_FAILURES=$(echo "$BULK_RESPONSE" | jq '[.items[]? | .index | select(.status >= 300)] | length')
+    if [ "$CHUNK_FAILURES" != "0" ]; then
+      echo "  Warning: $CHUNK_FAILURES documents failed to index in this chunk. First error:"
+      echo "$BULK_RESPONSE" | jq -c '[.items[]? | .index | select(.status >= 300)][0].error'
+    fi
 
     # Give OpenSearch a moment to process the chunk
     sleep 1
   done
 
-  echo "All data indexed successfully"
+  curl -s -X POST "$OPENSEARCH_URL/ecommerce/_refresh" > /dev/null
+  EXPECTED_DOCS=$(grep -c '"index"' "$ECOMMERCE_DATA_FILE")
+  INDEXED_DOCS=$(curl -s "$OPENSEARCH_URL/ecommerce/_count" | jq '.count')
+  if [ "$INDEXED_DOCS" != "$EXPECTED_DOCS" ]; then
+    echo "Error: indexed $INDEXED_DOCS of $EXPECTED_DOCS products into ecommerce. See the warnings above."
+    exit 1
+  fi
+  echo "All $INDEXED_DOCS products indexed successfully"
 
 fi
 
@@ -388,9 +411,10 @@ echo "Create HYBRID OPTIMIZER Experiment"
 exe curl -s -X PUT "$OPENSEARCH_URL/_plugins/_search_relevance/experiments" \
 -H "Content-type: application/json" \
 -d"{
-   	\"querySetId\": \"$QUERY_SET_UBI\",
+   	\"name\": \"Demo Hybrid Optimizer w/ ESCI\",
+   	\"querySetId\": \"$QUERY_SET_ESCI\",
    	\"searchConfigurationList\": [\"$SC_HYBRID\"],
-    \"judgmentList\": [\"$UBI_JUDGMENT_LIST_ID\"],
+    \"judgmentList\": [\"$ESCI_JUDGMENT_LIST_ID\"],
    	\"size\": 10,
    	\"type\": \"HYBRID_OPTIMIZER\"
   }"
