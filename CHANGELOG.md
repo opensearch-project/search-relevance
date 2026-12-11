@@ -21,6 +21,7 @@ Inspired from [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - Use the ESCI query set and judgments for the `demo_hybrid_optimizer.sh` experiment, and fix the script silently dropping most of the `ecommerce` catalog and continuing after a failed model deployment ([#674](https://github.com/opensearch-project/search-relevance/pull/674))
 
 ### Documentation
+- Add LTR model registry design doc ([#582](https://github.com/opensearch-project/search-relevance/pull/582))
 
 ### Maintenance
 
