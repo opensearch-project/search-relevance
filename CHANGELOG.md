@@ -12,6 +12,7 @@ Inspired from [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 ### Bug Fixes
 - Let a user with the search relevance permissions but no permissions on the plugin's indices delete experiments and update judgment ratings: the experiment's evaluation results and variants are now deleted before the experiment, and a failed cleanup fails the delete so a retry can finish it ([#663](https://github.com/opensearch-project/search-relevance/pull/663))
 - Run the judgment retry on the generic thread pool so it no longer blocks a transport thread ([#656](https://github.com/opensearch-project/search-relevance/pull/656))
+- Run the query set, judgment and search configuration search APIs with the caller's own index permissions, and accept only query, from, size, sort, _source, track_total_hits and timeout in experiment searches, with core query types ([#678](https://github.com/opensearch-project/search-relevance/pull/678))
 
 ### Infrastructure
 - Add SPDX license header checker and missing headers ([#574](https://github.com/opensearch-project/search-relevance/pull/574))

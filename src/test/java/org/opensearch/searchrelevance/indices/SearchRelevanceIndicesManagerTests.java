@@ -15,6 +15,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.opensearch.searchrelevance.indices.SearchRelevanceIndices.QUERY_SET;
 import static org.opensearch.searchrelevance.indices.SearchRelevanceIndices.SCHEDULED_EXPERIMENT_HISTORY;
@@ -82,6 +83,8 @@ import org.opensearch.transport.client.IndicesAdminClient;
 
 public class SearchRelevanceIndicesManagerTests extends OpenSearchTestCase {
     @Mock
+    private Client client;
+    @Mock
     private Client pluginClient;
     @Mock
     private ClusterService clusterService;
@@ -109,7 +112,7 @@ public class SearchRelevanceIndicesManagerTests extends OpenSearchTestCase {
         when(pluginClient.admin()).thenReturn(adminClient);
         when(adminClient.indices()).thenReturn(indicesAdminClient);
 
-        indicesManager = new SearchRelevanceIndicesManager(clusterService, pluginClient);
+        indicesManager = new SearchRelevanceIndicesManager(clusterService, client, pluginClient);
     }
 
     @Override
@@ -994,7 +997,7 @@ public class SearchRelevanceIndicesManagerTests extends OpenSearchTestCase {
     public void testDeleteByQueryRunsAsThePluginSubjectOnEveryIndex() {
         for (SearchRelevanceIndices index : SearchRelevanceIndices.values()) {
             Client plugin = mock(Client.class);
-            SearchRelevanceIndicesManager manager = new SearchRelevanceIndicesManager(clusterService, plugin);
+            SearchRelevanceIndicesManager manager = new SearchRelevanceIndicesManager(clusterService, client, plugin);
             @SuppressWarnings("unchecked")
             ActionListener<BulkByScrollResponse> listener = mock(ActionListener.class);
 
@@ -1005,6 +1008,7 @@ public class SearchRelevanceIndicesManagerTests extends OpenSearchTestCase {
             assertArrayEquals(index.getIndexName(), new String[] { index.getIndexName() }, request.getValue().indices());
             assertEquals(QueryBuilders.termQuery("experimentId", "experiment-id"), request.getValue().getSearchRequest().source().query());
         }
+        verifyNoInteractions(client);
     }
 
     public void testGetDocByDocIdSyncSearchesAsThePluginSubject() {
@@ -1014,7 +1018,7 @@ public class SearchRelevanceIndicesManagerTests extends OpenSearchTestCase {
         SearchResponse response = mock(SearchResponse.class);
         when(future.actionGet()).thenReturn(response);
         when(plugin.search(any(SearchRequest.class))).thenReturn(future);
-        SearchRelevanceIndicesManager manager = new SearchRelevanceIndicesManager(clusterService, plugin);
+        SearchRelevanceIndicesManager manager = new SearchRelevanceIndicesManager(clusterService, client, plugin);
 
         assertSame(response, manager.getDocByDocIdSync("doc-id", QUERY_SET));
 
@@ -1022,6 +1026,7 @@ public class SearchRelevanceIndicesManagerTests extends OpenSearchTestCase {
         verify(plugin).search(request.capture());
         assertArrayEquals(new String[] { QUERY_SET.getIndexName() }, request.getValue().indices());
         assertEquals(QueryBuilders.termQuery("_id", "doc-id"), request.getValue().source().query());
+        verifyNoInteractions(client);
     }
 
     public void testDeleteByQueryOnSystemIndexRunsOutsideTheCallerContextAndAnswersInIt() throws Exception {
@@ -1040,7 +1045,7 @@ public class SearchRelevanceIndicesManagerTests extends OpenSearchTestCase {
         }).when(nodeClient).execute(eq(DeleteByQueryAction.INSTANCE), any(DeleteByQueryRequest.class), any());
         PluginClient plugin = new PluginClient(nodeClient);
         plugin.setSubject(new StashingSubject(threadContext));
-        SearchRelevanceIndicesManager manager = new SearchRelevanceIndicesManager(clusterService, plugin);
+        SearchRelevanceIndicesManager manager = new SearchRelevanceIndicesManager(clusterService, client, plugin);
 
         CompletableFuture<String> callerSeenByListener = new CompletableFuture<>();
         ActionListener<BulkByScrollResponse> listener = ActionListener.wrap(
