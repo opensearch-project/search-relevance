@@ -12,6 +12,7 @@ import static org.opensearch.searchrelevance.utils.ExperimentSearchCheck.refused
 import java.util.Map;
 
 import org.opensearch.common.unit.TimeValue;
+import org.opensearch.core.ParseField;
 import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.ConstantScoreQueryBuilder;
 import org.opensearch.index.query.DisMaxQueryBuilder;
@@ -209,58 +210,59 @@ public class ExperimentSearchCheckTests extends OpenSearchTestCase {
     }
 
     /**
-     * Pins the fields of the search source, so that a field added by a core upgrade fails here and is reviewed against
-     * the allowlist before it is accepted.
+     * Pins the keys that the search source declares. The check reads the serialized source, so an option added by a
+     * core upgrade fails here and is reviewed for whether {@code toXContent} writes it.
      */
-    public void testTheSourceFieldsAreTheReviewedOnes() {
-        java.util.Set<String> fields = new java.util.TreeSet<>();
-        for (java.lang.reflect.Field field : SearchSourceBuilder.class.getDeclaredFields()) {
-            if (java.lang.reflect.Modifier.isStatic(field.getModifiers()) == false) {
-                fields.add(field.getName());
+    public void testTheSourceKeysAreTheReviewedOnes() throws IllegalAccessException {
+        java.util.Set<String> keys = new java.util.TreeSet<>();
+        for (java.lang.reflect.Field field : SearchSourceBuilder.class.getFields()) {
+            if (java.lang.reflect.Modifier.isStatic(field.getModifiers()) && field.getType() == ParseField.class) {
+                keys.add(((ParseField) field.get(null)).getPreferredName());
             }
         }
         assertEquals(
             new java.util.TreeSet<>(
                 java.util.List.of(
+                    "_source",
                     "aggregations",
+                    "aggs",
                     "collapse",
-                    "derivedFields",
-                    "derivedFieldsObject",
-                    "docValueFields",
+                    "derived",
+                    "docvalue_fields",
                     "explain",
-                    "extBuilders",
-                    "fetchFields",
-                    "fetchSourceContext",
+                    "ext",
+                    "fields",
                     "from",
-                    "highlightBuilder",
-                    "includeNamedQueriesScore",
-                    "indexBoosts",
-                    "minScore",
-                    "pointInTimeBuilder",
-                    "postQueryBuilder",
+                    "highlight",
+                    "ignore_failure",
+                    "include_named_queries_score",
+                    "indices_boost",
+                    "min_score",
+                    "pit",
+                    "post_filter",
                     "profile",
-                    "queryBuilder",
-                    "rescoreBuilders",
-                    "scriptFields",
-                    "searchAfterBuilder",
-                    "searchPipeline",
-                    "searchPipelineSource",
-                    "seqNoAndPrimaryTerm",
+                    "query",
+                    "rescore",
+                    "script",
+                    "script_fields",
+                    "search_after",
+                    "search_pipeline",
+                    "seq_no_primary_term",
                     "size",
-                    "sliceBuilder",
-                    "sorts",
+                    "slice",
+                    "sort",
                     "stats",
-                    "storedFieldsContext",
-                    "suggestBuilder",
-                    "terminateAfter",
+                    "stored_fields",
+                    "suggest",
+                    "terminate_after",
                     "timeout",
-                    "trackScores",
-                    "trackTotalHitsUpTo",
-                    "verbosePipeline",
+                    "track_scores",
+                    "track_total_hits",
+                    "verbose_pipeline",
                     "version"
                 )
             ),
-            fields
+            keys
         );
     }
 
