@@ -337,7 +337,7 @@ public class SearchRelevanceIndicesManager {
             .seqNoAndPrimaryTerm(true);
         searchRequest.source(sourceBuilder);
 
-        return client.search(searchRequest).actionGet();
+        return pluginClient.search(searchRequest).actionGet();
     }
 
     /**
@@ -801,8 +801,8 @@ public class SearchRelevanceIndicesManager {
     }
 
     /**
-     * Deletes the documents whose field equals the given value. On a system index the request runs as the
-     * plugin subject, because the caller has no direct write access there; elsewhere it runs as the caller.
+     * Deletes the documents whose field equals the given value, as the plugin subject, like every other
+     * operation on the plugin's own indices.
      * @param fieldId the value the field must equal
      * @param fieldName the field to match
      * @param index the index to delete from
@@ -819,8 +819,7 @@ public class SearchRelevanceIndicesManager {
         deleteByQueryRequest.setBatchSize(BATCH_SIZE_FOR_DELETE_BY_QUERY);
         deleteByQueryRequest.setQuery(QueryBuilders.termQuery(fieldName, fieldId));
 
-        Client deleteClient = index.isSystemIndex() ? pluginClient : client;
-        deleteClient.execute(DeleteByQueryAction.INSTANCE, deleteByQueryRequest, listener);
+        pluginClient.execute(DeleteByQueryAction.INSTANCE, deleteByQueryRequest, listener);
     }
 
     /**
