@@ -251,7 +251,7 @@ public class SearchRelevancePlugin extends Plugin
             experimentVariantDao,
             threadPool
         );
-        this.metricsHelper = new MetricsHelper(clusterService, client, evaluationResultDao, experimentVariantDao);
+        this.metricsHelper = new MetricsHelper(client);
         this.settingsAccessor = new SearchRelevanceSettingsAccessor(clusterService, environment.settings());
         ClusterUtil.instance().initialize(clusterService);
         this.clusterUtil = ClusterUtil.instance();
