@@ -96,12 +96,14 @@ public class IndexMappingVersionIT extends BaseSearchRelevanceIT {
     }
 
     /**
-     * Evaluation result mapping bumped schema_version 0 → 1 to add first-class {@code took}.
+     * Evaluation result mapping bumped schema_version 0 → 1 to add first-class {@code took}, and
+     * 1 → 2 to add {@code totalHits}, which marks zero-search-result queries.
      */
-    public void testEvaluationResultMappingDeclaresTook() {
-        assertEquals(1, SearchRelevanceIndices.EVALUATION_RESULT.getSchemaVersion());
+    public void testEvaluationResultMappingDeclaresTookAndTotalHits() {
+        assertEquals(2, SearchRelevanceIndices.EVALUATION_RESULT.getSchemaVersion());
         String mapping = SearchRelevanceIndices.EVALUATION_RESULT.getMapping();
         assertTrue(mapping.contains("\"took\""));
+        assertTrue(mapping.contains("\"totalHits\""));
         assertTrue(mapping.contains("\"schema_version\""));
     }
 

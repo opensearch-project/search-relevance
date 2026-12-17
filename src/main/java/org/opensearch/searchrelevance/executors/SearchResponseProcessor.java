@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import org.apache.lucene.search.TotalHits;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.search.SearchHit;
@@ -62,6 +63,8 @@ public class SearchResponseProcessor {
             SearchHit[] hits = response.getHits().getHits();
             List<String> docIds = Arrays.stream(hits).map(SearchHit::getId).collect(Collectors.toList());
 
+            // A zero-search-result (ZSR) query takes this same path: with no documents, every metric
+            // is 0, and totalHits of 0 tells it apart from a query whose results all scored 0.
             List<Map<String, Object>> metrics = calculateEvaluationMetrics(docIds, docIdToScores, size);
 
             // Pass null for experiment variant parameters if not a hybrid experiment
@@ -81,7 +84,8 @@ public class SearchResponseProcessor {
                 experimentVariant.getId(),
                 experimentVariantParameters,
                 scheduledRunId,
-                took
+                took,
+                totalHits(response)
             );
 
             evaluationResultDao.putEvaluationResultEfficient(
@@ -94,6 +98,15 @@ public class SearchResponseProcessor {
         } catch (Exception e) {
             handleTaskFailure(experimentVariant, e, taskContext);
         }
+    }
+
+    /**
+     * The number of documents OpenSearch matched, or null when the search configuration turns off hit
+     * tracking ({@code track_total_hits: false}).
+     */
+    static Long totalHits(SearchResponse response) {
+        TotalHits totalHits = response.getHits().getTotalHits();
+        return totalHits == null ? null : totalHits.value();
     }
 
     private void updateExperimentVariant(

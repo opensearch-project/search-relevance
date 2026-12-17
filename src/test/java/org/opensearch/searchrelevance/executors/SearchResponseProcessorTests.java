@@ -115,6 +115,9 @@ public class SearchResponseProcessorTests extends OpenSearchTestCase {
             assertEquals(0.0, ((Number) metric.get("value")).doubleValue(), 0.001);
         }
         assertEquals(Long.valueOf(9L), stored.took());
+        // totalHits 0 is what marks this as a ZSR query, not one whose results all scored 0
+        assertEquals(Long.valueOf(0L), stored.totalHits());
+        assertTrue(stored.documentIds().isEmpty());
         assertEquals("eval-1", stored.id());
         assertEquals("experiment-1", stored.experimentId());
         assertEquals("variant-1", stored.experimentVariantId());
@@ -148,6 +151,33 @@ public class SearchResponseProcessorTests extends OpenSearchTestCase {
         EvaluationResult stored = captor.getValue();
         assertFalse(stored.metrics().isEmpty());
         assertEquals(Long.valueOf(3L), stored.took());
+        assertEquals(Long.valueOf(1L), stored.totalHits());
+    }
+
+    public void testProcessSearchResponseStoresTotalHitsBeyondReturnedDocuments() {
+        // 250 documents matched; only the top 2 were returned
+        SearchResponse response = createSearchResponseWithTotalHits(5L, new TotalHits(250, TotalHits.Relation.EQUAL_TO), "doc1", "doc2");
+        stubSuccessfulEvaluationWrite();
+
+        processPointwise(response);
+
+        ArgumentCaptor<EvaluationResult> captor = ArgumentCaptor.forClass(EvaluationResult.class);
+        verify(evaluationResultDao).putEvaluationResultEfficient(captor.capture(), any(ActionListener.class));
+        assertEquals(Long.valueOf(250L), captor.getValue().totalHits());
+        assertEquals(List.of("doc1", "doc2"), captor.getValue().documentIds());
+    }
+
+    public void testProcessSearchResponseLeavesTotalHitsNullWhenNotTracked() {
+        // A search configuration with "track_total_hits": false gets no total back
+        SearchResponse response = createSearchResponseWithTotalHits(5L, null, "doc1");
+        stubSuccessfulEvaluationWrite();
+
+        processPointwise(response);
+
+        ArgumentCaptor<EvaluationResult> captor = ArgumentCaptor.forClass(EvaluationResult.class);
+        verify(evaluationResultDao).putEvaluationResultEfficient(captor.capture(), any(ActionListener.class));
+        assertNull(captor.getValue().totalHits());
+        verify(taskContext).completeVariantSuccess();
     }
 
     public void testProcessSearchResponseWithException() {
@@ -211,14 +241,34 @@ public class SearchResponseProcessorTests extends OpenSearchTestCase {
             .build();
     }
 
+    private void processPointwise(SearchResponse response) {
+        processor.processSearchResponse(
+            response,
+            pointwiseVariant(),
+            "experiment-1",
+            "config-1",
+            "red shoes",
+            10,
+            List.of(),
+            Map.of(),
+            "eval-1",
+            taskContext,
+            null
+        );
+    }
+
     private SearchResponse createSearchResponse(long took, String... docIds) {
+        return createSearchResponseWithTotalHits(took, new TotalHits(docIds.length, TotalHits.Relation.EQUAL_TO), docIds);
+    }
+
+    private SearchResponse createSearchResponseWithTotalHits(long took, TotalHits totalHits, String... docIds) {
         SearchResponse response = mock(SearchResponse.class);
         SearchHit[] searchHits = new SearchHit[docIds.length];
         for (int i = 0; i < docIds.length; i++) {
             searchHits[i] = new SearchHit(i + 1, docIds[i], Map.of(), Map.of());
             searchHits[i].sourceRef(new BytesArray("{}"));
         }
-        SearchHits hits = new SearchHits(searchHits, new TotalHits(docIds.length, TotalHits.Relation.EQUAL_TO), 1.0f);
+        SearchHits hits = new SearchHits(searchHits, totalHits, 1.0f);
         when(response.getHits()).thenReturn(hits);
         when(response.getTook()).thenReturn(TimeValue.timeValueMillis(took));
         return response;
