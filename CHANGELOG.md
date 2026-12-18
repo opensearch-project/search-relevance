@@ -27,3 +27,4 @@ Inspired from [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 ### Refactoring
 * Run search relevance index operations as the plugin subject instead of stashing the thread context ([#612](https://github.com/opensearch-project/search-relevance/pull/612))
 * Stop clearing the thread context in the scheduled experiment job runner, as job-scheduler now runs every job in a clean context ([#643](https://github.com/opensearch-project/search-relevance/pull/643))
+* Remove the unused evaluation path from `MetricsHelper`, which still skipped zero-hit queries but had no callers since experiments moved to the task managers ([#680](https://github.com/opensearch-project/search-relevance/pull/680))

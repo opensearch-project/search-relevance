@@ -14,12 +14,6 @@ import static org.opensearch.searchrelevance.common.MetricsConstants.PAIRWISE_FI
 import static org.opensearch.searchrelevance.common.MetricsConstants.PAIRWISE_FIELD_NAME_SEARCH_CONFIGURATION_ID;
 import static org.opensearch.searchrelevance.common.MetricsConstants.PAIRWISE_FIELD_NAME_SNAPSHOTS;
 import static org.opensearch.searchrelevance.common.MetricsConstants.PAIRWISE_FIELD_NAME_TOOK;
-import static org.opensearch.searchrelevance.common.MetricsConstants.POINTWISE_FIELD_NAME_EVALUATION_ID;
-import static org.opensearch.searchrelevance.common.MetricsConstants.POINTWISE_FIELD_NAME_EVALUATION_RESULTS;
-import static org.opensearch.searchrelevance.common.MetricsConstants.POINTWISE_FIELD_NAME_EXPERIMENT_VARIANT_ID;
-import static org.opensearch.searchrelevance.common.MetricsConstants.POINTWISE_FIELD_NAME_SEARCH_CONFIGURATION_ID;
-import static org.opensearch.searchrelevance.experiment.QuerySourceUtil.createDefinitionOfTemporarySearchPipeline;
-import static org.opensearch.searchrelevance.metrics.EvaluationMetrics.calculateEvaluationMetrics;
 import static org.opensearch.searchrelevance.metrics.PairwiseComparisonMetrics.calculatePairwiseMetrics;
 import static org.opensearch.searchrelevance.model.builder.SearchRequestBuilder.buildSearchRequest;
 
@@ -29,30 +23,18 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
-import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
-import org.opensearch.action.StepListener;
-import org.opensearch.action.index.IndexResponse;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
-import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.inject.Inject;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.search.SearchHit;
-import org.opensearch.searchrelevance.dao.EvaluationResultDao;
-import org.opensearch.searchrelevance.dao.ExperimentVariantDao;
-import org.opensearch.searchrelevance.model.AsyncStatus;
-import org.opensearch.searchrelevance.model.EvaluationResult;
-import org.opensearch.searchrelevance.model.ExperimentVariant;
 import org.opensearch.searchrelevance.model.QuerySetEntry;
 import org.opensearch.searchrelevance.model.SearchConfigurationDetails;
-import org.opensearch.searchrelevance.model.builder.SearchRequestBuilder;
 import org.opensearch.searchrelevance.utils.SearchTook;
-import org.opensearch.searchrelevance.utils.TimeUtils;
 import org.opensearch.transport.client.Client;
 
 import lombok.extern.log4j.Log4j2;
@@ -64,19 +46,10 @@ import reactor.util.annotation.NonNull;
  */
 public class MetricsHelper {
     private final Client client;
-    private final EvaluationResultDao evaluationResultDao;
-    private final ExperimentVariantDao experimentVariantDao;
 
     @Inject
-    public MetricsHelper(
-        @NonNull ClusterService clusterService,
-        @NonNull Client client,
-        @NonNull EvaluationResultDao evaluationResultDao,
-        @NonNull ExperimentVariantDao experimentVariantDao
-    ) {
+    public MetricsHelper(@NonNull Client client) {
         this.client = client;
-        this.evaluationResultDao = evaluationResultDao;
-        this.experimentVariantDao = experimentVariantDao;
     }
 
     /**
@@ -181,348 +154,6 @@ public class MetricsHelper {
     private void handleFailure(Exception error, AtomicBoolean hasFailure, ActionListener<?> listener) {
         if (hasFailure.compareAndSet(false, true)) {
             listener.onFailure(error);
-        }
-    }
-
-    public void processEvaluationMetrics(
-        String queryText,
-        Map<String, List<String>> indexAndQueries,
-        int size,
-        List<String> judgmentIds,
-        Map<String, Map<String, String>> queryTextToDocIdToRatings,
-        ActionListener<Map<String, Object>> listener,
-        List<ExperimentVariant> experimentVariants
-    ) {
-        if (indexAndQueries.isEmpty() || judgmentIds.isEmpty()) {
-            listener.onFailure(new IllegalArgumentException("Missing required parameters"));
-            return;
-        }
-
-        try {
-            Map<String, Object> configToEvalIds = Collections.synchronizedMap(new HashMap<>());
-            Map<String, String> docIdToRatings = queryTextToDocIdToRatings != null ? queryTextToDocIdToRatings.get(queryText) : null;
-            if (docIdToRatings == null) {
-                docIdToRatings = new HashMap<>();
-            }
-
-            if (docIdToRatings.isEmpty()) {
-                log.warn("No ratings found for query: {} in any judgments", queryText);
-            }
-
-            processSearchConfigurations(
-                queryText,
-                indexAndQueries,
-                size,
-                judgmentIds,
-                docIdToRatings,
-                configToEvalIds,
-                listener,
-                experimentVariants
-            );
-        } catch (Exception e) {
-            log.error("Unexpected error in evaluateQueryTextAsync: {}", e.getMessage());
-            listener.onFailure(e);
-        }
-    }
-
-    private void processSearchConfigurations(
-        String queryText,
-        Map<String, List<String>> indexAndQueries,
-        int size,
-        List<String> judgmentIds,
-        Map<String, String> docIdToScores,
-        Map<String, Object> configToEvalIds,
-        ActionListener<Map<String, Object>> listener,
-        List<ExperimentVariant> experimentVariants
-    ) {
-        AtomicBoolean hasFailure = new AtomicBoolean(false);
-        AtomicInteger pendingConfigurations = getNumberOfExperimentRuns(indexAndQueries, experimentVariants);
-        if (indexAndQueries.isEmpty()) {
-            listener.onResponse(configToEvalIds);
-            return;
-        }
-
-        for (String searchConfigurationId : indexAndQueries.keySet()) {
-            if (hasFailure.get()) {
-                return;
-            }
-
-            String index = indexAndQueries.get(searchConfigurationId).get(0);
-            String query = indexAndQueries.get(searchConfigurationId).get(1);
-            String searchPipeline = indexAndQueries.get(searchConfigurationId).get(2);
-
-            if (Objects.isNull(experimentVariants) || experimentVariants.isEmpty()) {
-                processSearchConfigurationWithEmptyExperimentOptions(
-                    queryText,
-                    size,
-                    judgmentIds,
-                    docIdToScores,
-                    configToEvalIds,
-                    listener,
-                    searchConfigurationId,
-                    index,
-                    query,
-                    searchPipeline,
-                    hasFailure,
-                    pendingConfigurations
-                );
-            } else {
-                processSearchConfigurationWithHybridExperimentOptions(
-                    queryText,
-                    size,
-                    judgmentIds,
-                    docIdToScores,
-                    configToEvalIds,
-                    listener,
-                    searchConfigurationId,
-                    index,
-                    query,
-                    hasFailure,
-                    pendingConfigurations,
-                    experimentVariants
-                );
-            }
-        }
-    }
-
-    /**
-     * Get number of experiment runs based on indexAndQueries and experimentVariants
-     * @param indexAndQueries
-     * @param experimentVariants
-     * @return
-     */
-    private AtomicInteger getNumberOfExperimentRuns(Map<String, List<String>> indexAndQueries, List<ExperimentVariant> experimentVariants) {
-        if (Objects.nonNull(experimentVariants)) {
-            // if there are experiment variants we must include them in number of runs
-            return new AtomicInteger(indexAndQueries.size() * (experimentVariants.size() == 0 ? 1 : experimentVariants.size()));
-        }
-        return new AtomicInteger(indexAndQueries.size());
-
-    }
-
-    private void processSearchConfigurationWithEmptyExperimentOptions(
-        String queryText,
-        int size,
-        List<String> judgmentIds,
-        Map<String, String> docIdToScores,
-        Map<String, Object> configToEvalIds,
-        ActionListener<Map<String, Object>> listener,
-        String searchConfigurationId,
-        String index,
-        String query,
-        String searchPipeline,
-        AtomicBoolean hasFailure,
-        AtomicInteger pendingConfigurations
-    ) {
-        SearchRequest searchRequest = buildSearchRequest(index, query, queryText, searchPipeline, size);
-        final String evaluationId = UUID.randomUUID().toString();
-        log.debug(
-            "Configuration {}: index: {}, query: {}, searchPipeline: {}, evaluationId: {}",
-            searchConfigurationId,
-            index,
-            query,
-            searchPipeline,
-            evaluationId
-        );
-        client.search(searchRequest, new ActionListener<>() {
-            @Override
-            public void onResponse(SearchResponse response) {
-                if (hasFailure.get()) return;
-
-                try {
-                    if (response.getHits().getTotalHits().value() == 0) {
-                        log.warn("No hits found for search config: {}", searchConfigurationId);
-                        if (pendingConfigurations.decrementAndGet() == 0) {
-                            listener.onResponse(configToEvalIds);
-                        }
-                        return;
-                    }
-
-                    SearchHit[] hits = response.getHits().getHits();
-                    List<String> docIds = Arrays.stream(hits).map(SearchHit::getId).collect(Collectors.toList());
-
-                    List<Map<String, Object>> metrics = calculateEvaluationMetrics(docIds, docIdToScores, size);
-                    EvaluationResult evaluationResult = new EvaluationResult(
-                        evaluationId,
-                        TimeUtils.getTimestamp(),
-                        searchConfigurationId,
-                        queryText,
-                        judgmentIds,
-                        docIds,
-                        metrics,
-                        null,
-                        null,
-                        null,
-                        null,
-                        SearchTook.from(response)
-                    );
-
-                    evaluationResultDao.putEvaluationResult(evaluationResult, ActionListener.wrap(success -> {
-                        configToEvalIds.put(POINTWISE_FIELD_NAME_SEARCH_CONFIGURATION_ID, searchConfigurationId);
-                        configToEvalIds.put(POINTWISE_FIELD_NAME_EVALUATION_ID, evaluationId);
-                        if (pendingConfigurations.decrementAndGet() == 0) {
-                            listener.onResponse(configToEvalIds);
-                        }
-                    }, error -> {
-                        hasFailure.set(true);
-                        listener.onFailure(error);
-                    }));
-                } catch (Exception e) {
-                    hasFailure.set(true);
-                    listener.onFailure(e);
-                }
-            }
-
-            @Override
-            public void onFailure(Exception e) {
-                hasFailure.set(true);
-                listener.onFailure(e);
-            }
-        });
-    }
-
-    private void processSearchConfigurationWithHybridExperimentOptions(
-        String queryText,
-        int size,
-        List<String> judgmentIds,
-        Map<String, String> docIdToScores,
-        Map<String, Object> configToExperimentVariants,
-        ActionListener<Map<String, Object>> listener,
-        String searchConfigurationId,
-        String index,
-        String query,
-        AtomicBoolean hasFailure,
-        AtomicInteger pendingConfigurations,
-        List<ExperimentVariant> experimentVariants
-    ) {
-        if (Objects.isNull(experimentVariants) || experimentVariants.isEmpty()) {
-            throw new IllegalArgumentException("experiment variant for hybrid search cannot be empty");
-        }
-        synchronized (configToExperimentVariants) {
-            if (configToExperimentVariants.containsKey(searchConfigurationId) == false) {
-                configToExperimentVariants.put(searchConfigurationId, new HashMap<String, Object>());
-            }
-        }
-        for (ExperimentVariant experimentVariant : experimentVariants) {
-            Map<String, Object> temporarySearchPipeline = createDefinitionOfTemporarySearchPipeline(experimentVariant);
-            SearchRequest searchRequest = SearchRequestBuilder.buildRequestForHybridSearch(
-                index,
-                query,
-                temporarySearchPipeline,
-                queryText,
-                size
-            );
-            final String evaluationId = UUID.randomUUID().toString();
-            log.debug(
-                "Processing hybrid search sub-experiment: {} configuration: {} index: {}, query: {}, evaluationId: {}",
-                experimentVariant.getId(),
-                searchConfigurationId,
-                index,
-                query,
-                evaluationId
-            );
-            client.search(searchRequest, new ActionListener<>() {
-                @Override
-                public void onResponse(SearchResponse response) {
-                    if (hasFailure.get()) return;
-
-                    try {
-                        if (response.getHits().getTotalHits().value() == 0) {
-                            log.warn("No hits found for search config: {}", searchConfigurationId);
-                            if (pendingConfigurations.decrementAndGet() == 0) {
-                                listener.onResponse(configToExperimentVariants);
-                            }
-                            return;
-                        }
-
-                        SearchHit[] hits = response.getHits().getHits();
-                        List<String> docIds = Arrays.stream(hits).map(SearchHit::getId).collect(Collectors.toList());
-
-                        List<Map<String, Object>> metrics = calculateEvaluationMetrics(docIds, docIdToScores, size);
-                        EvaluationResult evaluationResult = new EvaluationResult(
-                            evaluationId,
-                            TimeUtils.getTimestamp(),
-                            searchConfigurationId,
-                            queryText,
-                            judgmentIds,
-                            docIds,
-                            metrics,
-                            null,
-                            null,
-                            null,
-                            null,
-                            SearchTook.from(response)
-                        );
-
-                        evaluationResultDao.putEvaluationResult(evaluationResult, ActionListener.wrap(success -> {
-                            ExperimentVariant experimentVariantResult = new ExperimentVariant(
-                                experimentVariant.getId(),
-                                TimeUtils.getTimestamp(),
-                                experimentVariant.getType(),
-                                AsyncStatus.COMPLETED,
-                                experimentVariant.getExperimentId(),
-                                experimentVariant.getParameters(),
-                                Map.of("evaluationResultId", evaluationId)
-                            );
-                            StepListener<IndexResponse> voidStepListener = new StepListener<>();
-                            experimentVariantDao.updateExperimentVariant(experimentVariantResult, voidStepListener);
-                            voidStepListener.whenComplete(indexResponse -> {
-                                synchronized (configToExperimentVariants) {
-                                    Map<String, Object> map = (Map<String, Object>) configToExperimentVariants.get(searchConfigurationId);
-                                    map.put(experimentVariant.getId(), evaluationId);
-                                }
-                                if (pendingConfigurations.decrementAndGet() == 0) {
-                                    Map<String, Object> transformedConfigToExperimentVariants = new HashMap<>();
-                                    transformedConfigToExperimentVariants.put(
-                                        POINTWISE_FIELD_NAME_SEARCH_CONFIGURATION_ID,
-                                        searchConfigurationId
-                                    );
-
-                                    List<Map<String, Object>> evaluationResults = new ArrayList<>();
-                                    Map<String, Object> configMap = (Map<String, Object>) configToExperimentVariants.get(
-                                        searchConfigurationId
-                                    );
-                                    configMap.forEach((variantId, evalId) -> {
-                                        Map<String, Object> result = new HashMap<>();
-                                        result.put(POINTWISE_FIELD_NAME_EVALUATION_ID, evalId);
-                                        result.put(POINTWISE_FIELD_NAME_EXPERIMENT_VARIANT_ID, variantId);
-                                        evaluationResults.add(result);
-                                    });
-                                    transformedConfigToExperimentVariants.put(POINTWISE_FIELD_NAME_EVALUATION_RESULTS, evaluationResults);
-
-                                    listener.onResponse(transformedConfigToExperimentVariants);
-                                }
-                            }, listener::onFailure);
-                        }, error -> {
-                            hasFailure.set(true);
-                            listener.onFailure(error);
-                        }));
-                    } catch (Exception e) {
-                        hasFailure.set(true);
-                        listener.onFailure(e);
-                    }
-                }
-
-                @Override
-                public void onFailure(Exception e) {
-                    ExperimentVariant experimentVariantResult = new ExperimentVariant(
-                        experimentVariant.getId(),
-                        TimeUtils.getTimestamp(),
-                        experimentVariant.getType(),
-                        AsyncStatus.ERROR,
-                        experimentVariant.getExperimentId(),
-                        experimentVariant.getParameters(),
-                        Map.of("evaluationResultId", evaluationId)
-                    );
-                    experimentVariantDao.updateExperimentVariant(experimentVariantResult, ActionListener.wrap(success -> {}, error -> {
-                        hasFailure.set(true);
-                        listener.onFailure(error);
-                    }));
-
-                    hasFailure.set(true);
-                    listener.onFailure(e);
-                }
-            });
         }
     }
 
