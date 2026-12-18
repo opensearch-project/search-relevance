@@ -56,7 +56,7 @@ public class SearchEvaluationExperimentIT extends BaseExperimentIT {
 
         Map<String, String> queryTextToEvaluationId = extractQueryTextToEvaluationId(experimentSource);
         assertEvaluationResults(queryTextToEvaluationId, judgmentId, searchConfigurationId);
-        assertEvaluationResultMappingHasTook();
+        assertEvaluationResultMappingHasTookAndTotalHits();
 
         deleteIndex(INDEX_NAME_ESCI);
     }
@@ -244,7 +244,7 @@ public class SearchEvaluationExperimentIT extends BaseExperimentIT {
     }
 
     @SneakyThrows
-    private void assertEvaluationResultMappingHasTook() {
+    private void assertEvaluationResultMappingHasTookAndTotalHits() {
         Response mappingResponse = makeRequest(
             client(),
             RestRequest.Method.GET.name(),
@@ -260,11 +260,14 @@ public class SearchEvaluationExperimentIT extends BaseExperimentIT {
         assertNotNull(mappings);
         Map<String, Object> meta = (Map<String, Object>) mappings.get("_meta");
         assertNotNull(meta);
-        assertEquals(1, ((Number) meta.get("schema_version")).intValue());
+        assertEquals(2, ((Number) meta.get("schema_version")).intValue());
         Map<String, Object> properties = (Map<String, Object>) mappings.get("properties");
         assertNotNull(properties);
         Map<String, Object> took = (Map<String, Object>) properties.get("took");
         assertNotNull("took should be mapped as a first-class long field", took);
         assertEquals("long", took.get("type"));
+        Map<String, Object> totalHits = (Map<String, Object>) properties.get("totalHits");
+        assertNotNull("totalHits should be mapped as a long field", totalHits);
+        assertEquals("long", totalHits.get("type"));
     }
 }

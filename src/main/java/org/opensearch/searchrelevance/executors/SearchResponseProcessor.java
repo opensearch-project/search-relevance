@@ -10,11 +10,11 @@ package org.opensearch.searchrelevance.executors;
 import static org.opensearch.searchrelevance.metrics.EvaluationMetrics.calculateEvaluationMetrics;
 
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import org.apache.lucene.search.TotalHits;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.search.SearchHit;
@@ -59,14 +59,12 @@ public class SearchResponseProcessor {
 
         try {
             Long took = SearchTook.from(response);
-            if (response.getHits().getTotalHits().value() == 0) {
-                handleNoHits(experimentVariant, experimentId, searchConfigId, evaluationId, taskContext, took);
-                return;
-            }
 
             SearchHit[] hits = response.getHits().getHits();
             List<String> docIds = Arrays.stream(hits).map(SearchHit::getId).collect(Collectors.toList());
 
+            // A zero-search-result (ZSR) query takes this same path: with no documents, every metric
+            // is 0, and totalHits of 0 tells it apart from a query whose results all scored 0.
             List<Map<String, Object>> metrics = calculateEvaluationMetrics(docIds, docIdToScores, size);
 
             // Pass null for experiment variant parameters if not a hybrid experiment
@@ -86,7 +84,8 @@ public class SearchResponseProcessor {
                 experimentVariant.getId(),
                 experimentVariantParameters,
                 scheduledRunId,
-                took
+                took,
+                totalHits(response, size)
             );
 
             evaluationResultDao.putEvaluationResultEfficient(
@@ -101,37 +100,20 @@ public class SearchResponseProcessor {
         }
     }
 
-    private void handleNoHits(
-        ExperimentVariant experimentVariant,
-        String experimentId,
-        String searchConfigId,
-        String evaluationId,
-        ExperimentTaskContext taskContext,
-        Long took
-    ) {
-        log.warn("No hits found for search config: {} and variant: {}", searchConfigId, experimentVariant.getId());
-
-        Map<String, Object> noHitsResults = new HashMap<>();
-        noHitsResults.put("evaluationResultId", evaluationId);
-        noHitsResults.put("details", "no search hits found");
-        if (took != null) {
-            noHitsResults.put(EvaluationResult.TOOK, took);
+    /**
+     * The number of documents OpenSearch matched. Past the hit tracking limit (10,000 by default) this
+     * is a lower bound, not an exact count.
+     *
+     * When the search configuration turns off hit tracking ({@code track_total_hits: false}) there is
+     * no count. An empty first page still means nothing matched, so a zero-result query gets 0; any
+     * other query gets null.
+     */
+    static Long totalHits(SearchResponse response, int size) {
+        TotalHits totalHits = response.getHits().getTotalHits();
+        if (totalHits != null) {
+            return totalHits.value();
         }
-
-        ExperimentVariant noHitsVariant = new ExperimentVariant(
-            experimentVariant.getId(),
-            TimeUtils.getTimestamp(),
-            experimentVariant.getType(),
-            AsyncStatus.COMPLETED,
-            experimentId,
-            experimentVariant.getParameters(),
-            noHitsResults
-        );
-
-        experimentVariantDao.putExperimentVariantEfficient(noHitsVariant, ActionListener.wrap(success -> {
-            log.debug("Persisted no-hits variant: {}", experimentVariant.getId());
-            taskContext.completeVariantFailure();
-        }, error -> handleTaskFailure(experimentVariant, error, taskContext)));
+        return size > 0 && response.getHits().getHits().length == 0 ? 0L : null;
     }
 
     private void updateExperimentVariant(
