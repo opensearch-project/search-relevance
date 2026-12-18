@@ -85,7 +85,7 @@ public class SearchResponseProcessor {
                 experimentVariantParameters,
                 scheduledRunId,
                 took,
-                totalHits(response)
+                totalHits(response, size)
             );
 
             evaluationResultDao.putEvaluationResultEfficient(
@@ -101,12 +101,19 @@ public class SearchResponseProcessor {
     }
 
     /**
-     * The number of documents OpenSearch matched, or null when the search configuration turns off hit
-     * tracking ({@code track_total_hits: false}).
+     * The number of documents OpenSearch matched. Past the hit tracking limit (10,000 by default) this
+     * is a lower bound, not an exact count.
+     *
+     * When the search configuration turns off hit tracking ({@code track_total_hits: false}) there is
+     * no count. An empty first page still means nothing matched, so a zero-result query gets 0; any
+     * other query gets null.
      */
-    static Long totalHits(SearchResponse response) {
+    static Long totalHits(SearchResponse response, int size) {
         TotalHits totalHits = response.getHits().getTotalHits();
-        return totalHits == null ? null : totalHits.value();
+        if (totalHits != null) {
+            return totalHits.value();
+        }
+        return size > 0 && response.getHits().getHits().length == 0 ? 0L : null;
     }
 
     private void updateExperimentVariant(

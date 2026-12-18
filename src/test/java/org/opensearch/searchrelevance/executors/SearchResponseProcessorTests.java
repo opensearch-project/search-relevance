@@ -180,6 +180,19 @@ public class SearchResponseProcessorTests extends OpenSearchTestCase {
         verify(taskContext).completeVariantSuccess();
     }
 
+    public void testProcessSearchResponseStoresZeroTotalHitsForEmptyUntrackedResponse() {
+        // Without hit tracking there's no count, but an empty first page means nothing matched
+        SearchResponse response = createSearchResponseWithTotalHits(5L, null);
+        stubSuccessfulEvaluationWrite();
+
+        processPointwise(response);
+
+        ArgumentCaptor<EvaluationResult> captor = ArgumentCaptor.forClass(EvaluationResult.class);
+        verify(evaluationResultDao).putEvaluationResultEfficient(captor.capture(), any(ActionListener.class));
+        assertEquals(Long.valueOf(0L), captor.getValue().totalHits());
+        verify(taskContext).completeVariantSuccess();
+    }
+
     public void testProcessSearchResponseWithException() {
         ExperimentVariant variant = pointwiseVariant();
 
