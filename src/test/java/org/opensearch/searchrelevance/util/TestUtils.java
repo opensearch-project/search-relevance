@@ -7,13 +7,21 @@
  */
 package org.opensearch.searchrelevance.util;
 
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
 import java.util.Map;
 
+import org.opensearch.cluster.ClusterState;
+import org.opensearch.cluster.metadata.Metadata;
+import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.xcontent.XContentHelper;
 import org.opensearch.core.common.bytes.BytesReference;
 import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.index.query.TermsQueryBuilder;
 import org.opensearch.indices.TermsLookup;
+import org.opensearch.searchrelevance.indices.SearchRelevanceIndicesManager;
+import org.opensearch.transport.client.Client;
 
 public class TestUtils {
     /**
@@ -33,4 +41,17 @@ public class TestUtils {
         return new TermsQueryBuilder("name", new TermsLookup("other", "1", "vals"));
     }
 
+    /**
+     * Builds an indices manager on mocked clients and an empty cluster state.
+     * @param client the caller's client
+     * @param pluginClient the plugin's client
+     * @return the manager
+     */
+    public static SearchRelevanceIndicesManager indicesManager(Client client, Client pluginClient) {
+        ClusterService clusterService = mock(ClusterService.class);
+        ClusterState clusterState = mock(ClusterState.class);
+        when(clusterService.state()).thenReturn(clusterState);
+        when(clusterState.metadata()).thenReturn(mock(Metadata.class));
+        return new SearchRelevanceIndicesManager(clusterService, client, pluginClient);
+    }
 }

@@ -17,6 +17,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.opensearch.searchrelevance.indices.SearchRelevanceIndices.EXPERIMENT;
 import static org.opensearch.searchrelevance.indices.SearchRelevanceIndices.QUERY_SET;
+import static org.opensearch.searchrelevance.util.TestUtils.termsLookupQuery;
 
 import java.util.Map;
 
@@ -28,13 +29,18 @@ import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.cluster.ClusterState;
+import org.opensearch.cluster.metadata.IndexMetadata;
+import org.opensearch.cluster.metadata.MappingMetadata;
 import org.opensearch.cluster.metadata.Metadata;
 import org.opensearch.cluster.service.ClusterService;
+import org.opensearch.common.unit.TimeValue;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.index.query.QueryBuilders;
 import org.opensearch.search.builder.SearchSourceBuilder;
+import org.opensearch.search.sort.SortBuilders;
+import org.opensearch.search.sort.SortOrder;
 import org.opensearch.searchrelevance.exception.SearchRelevanceException;
 import org.opensearch.test.MockLogAppender;
 import org.opensearch.test.OpenSearchTestCase;
@@ -46,6 +52,7 @@ public class SearchRelevanceIndicesManagerCallerSearchTests extends OpenSearchTe
 
     private Client client;
     private Client pluginClient;
+    private Metadata metadata;
     private SearchRelevanceIndicesManager indicesManager;
 
     @Override
@@ -53,7 +60,7 @@ public class SearchRelevanceIndicesManagerCallerSearchTests extends OpenSearchTe
         super.setUp();
         ClusterService clusterService = mock(ClusterService.class);
         ClusterState clusterState = mock(ClusterState.class);
-        Metadata metadata = mock(Metadata.class);
+        metadata = mock(Metadata.class);
         when(clusterService.state()).thenReturn(clusterState);
         when(clusterState.metadata()).thenReturn(metadata);
         client = mock(Client.class);
@@ -119,15 +126,11 @@ public class SearchRelevanceIndicesManagerCallerSearchTests extends OpenSearchTe
             RestStatus.SERVICE_UNAVAILABLE,
             RestStatus.INTERNAL_SERVER_ERROR
         );
+        experimentIndexIsCurrent();
         expected.forEach((cause, reported) -> {
             answerSearch(pluginClient, null, new OpenSearchStatusException("failed", cause));
             ActionListener<SearchResponse> listener = listener();
-            indicesManager.listDocsBySearchRequest(
-                new SearchSourceBuilder(),
-                QUERY_SET,
-                SearchFailureStatus.CHECKED_CALLER_SEARCH,
-                listener
-            );
+            indicesManager.searchSystemIndexForCaller(new SearchSourceBuilder(), EXPERIMENT, listener);
             ArgumentCaptor<Exception> failure = ArgumentCaptor.forClass(Exception.class);
             verify(listener).onFailure(failure.capture());
             assertEquals(cause.name(), reported, ((SearchRelevanceException) failure.getValue()).status());
@@ -260,6 +263,78 @@ public class SearchRelevanceIndicesManagerCallerSearchTests extends OpenSearchTe
         verify(listener).onFailure(failure.capture());
         assertEquals(RestStatus.INTERNAL_SERVER_ERROR, ((SearchRelevanceException) failure.getValue()).status());
         verify(client, never()).search(any(SearchRequest.class), any());
+    }
+
+    /** A refused source on a system index fails with 400, and no index is created or searched. */
+    public void testASystemIndexSearchRefusesATermsLookupWithoutSearching() {
+        ActionListener<SearchResponse> listener = listener();
+
+        indicesManager.searchSystemIndexForCaller(new SearchSourceBuilder().query(termsLookupQuery()), EXPERIMENT, listener);
+
+        ArgumentCaptor<Exception> failure = ArgumentCaptor.forClass(Exception.class);
+        verify(listener).onFailure(failure.capture());
+        assertEquals(RestStatus.BAD_REQUEST, ((SearchRelevanceException) failure.getValue()).status());
+        assertTrue(
+            failure.getValue().getMessage(),
+            failure.getValue().getMessage().startsWith("The experiment search does not support terms query with a lookup; ")
+        );
+        verifyNoInteractions(client, pluginClient);
+    }
+
+    /** A system index search sends a new source with only the accepted parts, including a timeout of -1 that is not written. */
+    public void testASystemIndexSearchSendsACopyOfTheAcceptedParts() {
+        experimentIndexIsCurrent();
+        answerSearch(pluginClient, mock(SearchResponse.class), null);
+        SearchSourceBuilder source = new SearchSourceBuilder().query(QueryBuilders.termQuery("status", "COMPLETED"))
+            .from(10)
+            .size(5)
+            .sort(SortBuilders.fieldSort("timestamp").order(SortOrder.DESC))
+            .fetchSource(null, new String[] { "results" })
+            .trackTotalHitsUpTo(1000)
+            .timeout(TimeValue.MINUS_ONE);
+        SearchSourceBuilder expected = new SearchSourceBuilder().query(QueryBuilders.termQuery("status", "COMPLETED"))
+            .from(10)
+            .size(5)
+            .sort(SortBuilders.fieldSort("timestamp").order(SortOrder.DESC))
+            .fetchSource(null, new String[] { "results" })
+            .trackTotalHitsUpTo(1000)
+            .timeout(TimeValue.MINUS_ONE);
+
+        indicesManager.searchSystemIndexForCaller(source, EXPERIMENT, listener());
+
+        SearchSourceBuilder searched = pluginSearchSource();
+        assertNotSame(source, searched);
+        assertEquals(expected, searched);
+        verifyNoInteractions(client);
+    }
+
+    /** A system index search without a source matches all documents. */
+    public void testASystemIndexSearchWithoutASourceMatchesAll() {
+        experimentIndexIsCurrent();
+        answerSearch(pluginClient, mock(SearchResponse.class), null);
+
+        indicesManager.searchSystemIndexForCaller(null, EXPERIMENT, listener());
+
+        assertEquals(new SearchSourceBuilder().query(QueryBuilders.matchAllQuery()), pluginSearchSource());
+    }
+
+    private SearchSourceBuilder pluginSearchSource() {
+        ArgumentCaptor<SearchRequest> request = ArgumentCaptor.forClass(SearchRequest.class);
+        verify(pluginClient).search(request.capture(), any());
+        assertArrayEquals(new String[] { EXPERIMENT.getIndexName() }, request.getValue().indices());
+        return request.getValue().source();
+    }
+
+    /** Makes the experiment index exist with the current schema, so the search runs without creating it. */
+    private void experimentIndexIsCurrent() {
+        IndexMetadata indexMetadata = mock(IndexMetadata.class);
+        MappingMetadata mapping = mock(MappingMetadata.class);
+        when(metadata.hasIndex(EXPERIMENT.getIndexName())).thenReturn(true);
+        when(metadata.index(EXPERIMENT.getIndexName())).thenReturn(indexMetadata);
+        when(indexMetadata.mapping()).thenReturn(mapping);
+        when(mapping.sourceAsMap()).thenReturn(
+            Map.of("_meta", Map.of(SearchRelevanceIndices.META_SCHEMA_VERSION_KEY, EXPERIMENT.getSchemaVersion()))
+        );
     }
 
     private SearchRelevanceException callerFailure() {

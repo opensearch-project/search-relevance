@@ -46,8 +46,8 @@ public class GetExperimentTransportAction extends HandledTransportAction<OpenSea
                 // Handle single experiment request
                 experimentDao.getExperiment(request.getId(), listener);
             } else {
-                // Handle list request
-                experimentDao.listExperiment(request.getSearchSourceBuilder(), listener);
+                // The list request's source runs on the experiment system index, so it goes through the same check.
+                experimentDao.searchExperiment(request.getSearchSourceBuilder(), listener);
             }
         } catch (Exception e) {
             listener.onFailure(new SearchRelevanceException("Failed to get/list Experiment", e, RestStatus.INTERNAL_SERVER_ERROR));

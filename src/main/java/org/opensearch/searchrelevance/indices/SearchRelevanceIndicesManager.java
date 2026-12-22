@@ -16,6 +16,7 @@ import java.io.InputStream;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -52,6 +53,7 @@ import org.opensearch.index.reindex.DeleteByQueryRequest;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.search.internal.InternalSearchResponse;
 import org.opensearch.searchrelevance.exception.SearchRelevanceException;
+import org.opensearch.searchrelevance.utils.ExperimentSearchCheck;
 import org.opensearch.transport.client.Client;
 
 import lombok.Builder;
@@ -623,16 +625,32 @@ public class SearchRelevanceIndicesManager {
     }
 
     /**
-     * Lists documents of an index with a search the plugin builds or has checked with {@code ExperimentSearchCheck},
-     * run as the plugin subject.
+     * Searches a system index with a caller's source, run as the plugin subject. A source that
+     * {@link ExperimentSearchCheck} refuses fails with 400 and nothing is searched; otherwise only its accepted parts
+     * are searched. Errors in the caller's search keep their status; other failures are server faults.
      *
-     * @param searchSourceBuilder the search to run
-     * @param index the index to search
-     * @param failureStatus maps a failure to the status reported to the listener
-     * @param listener receives the response, or an empty response when the index does not exist
-     * @return always null; the result goes to the listener
+     * @param searchSourceBuilder the caller's search; null or a missing query matches all documents
+     * @param index the system index to search
+     * @param listener receives the response, an empty response when the index does not exist, or the failure
      */
-    public SearchResponse listDocsBySearchRequest(
+    public void searchSystemIndexForCaller(
+        final SearchSourceBuilder searchSourceBuilder,
+        final SearchRelevanceIndices index,
+        final ActionListener<SearchResponse> listener
+    ) {
+        Optional<ExperimentSearchCheck.Refusal> refusal = ExperimentSearchCheck.refusal(searchSourceBuilder);
+        if (refusal.isPresent()) {
+            listener.onFailure(new SearchRelevanceException(refusal.get().message(), RestStatus.BAD_REQUEST));
+            return;
+        }
+        SearchSourceBuilder accepted = ExperimentSearchCheck.acceptedParts(searchSourceBuilder);
+        if (accepted.query() == null) {
+            accepted.query(QueryBuilders.matchAllQuery());
+        }
+        listDocsBySearchRequest(accepted, index, SearchFailureStatus.CHECKED_CALLER_SEARCH, listener);
+    }
+
+    private SearchResponse listDocsBySearchRequest(
         final SearchSourceBuilder searchSourceBuilder,
         final SearchRelevanceIndices index,
         final SearchFailureStatus failureStatus,

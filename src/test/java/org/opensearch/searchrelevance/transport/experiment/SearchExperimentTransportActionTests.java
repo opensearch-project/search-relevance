@@ -11,10 +11,11 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.opensearch.searchrelevance.util.TestUtils.indicesManager;
+import static org.opensearch.searchrelevance.util.TestUtils.termsLookupQuery;
 
 import org.junit.Before;
 import org.mockito.ArgumentCaptor;
@@ -26,14 +27,12 @@ import org.opensearch.action.support.ActionFilters;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.index.query.QueryBuilders;
-import org.opensearch.index.query.TermsQueryBuilder;
-import org.opensearch.indices.TermsLookup;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.searchrelevance.dao.ExperimentDao;
 import org.opensearch.searchrelevance.exception.SearchRelevanceException;
-import org.opensearch.searchrelevance.indices.SearchRelevanceIndicesManager;
 import org.opensearch.test.OpenSearchTestCase;
 import org.opensearch.transport.TransportService;
+import org.opensearch.transport.client.Client;
 
 /** Tests that the experiment search API sends the caller's source to the DAO, which checks it before it searches. */
 public class SearchExperimentTransportActionTests extends OpenSearchTestCase {
@@ -48,6 +47,10 @@ public class SearchExperimentTransportActionTests extends OpenSearchTestCase {
     private SearchResponse searchResponse;
     @Mock
     private ActionListener<SearchResponse> listener;
+    @Mock
+    private Client client;
+    @Mock
+    private Client pluginClient;
 
     private SearchExperimentTransportAction transportAction;
 
@@ -102,32 +105,36 @@ public class SearchExperimentTransportActionTests extends OpenSearchTestCase {
         assertEquals(RestStatus.BAD_REQUEST, ((SearchRelevanceException) captor.getValue()).status());
     }
 
-    /** Through the real DAO, a terms lookup is refused with 400 and nothing is searched. */
+    /** Through the real DAO and manager, a terms lookup is refused with 400 and nothing is searched. */
     public void testDoExecute_withATermsLookup_refusesWithoutSearching() {
-        SearchRelevanceIndicesManager manager = mock(SearchRelevanceIndicesManager.class);
-        transportAction = new SearchExperimentTransportAction(transportService, actionFilters, new ExperimentDao(manager));
-        SearchSourceBuilder builder = new SearchSourceBuilder().query(new TermsQueryBuilder("name", new TermsLookup("other", "1", "vals")));
+        SearchSourceBuilder builder = new SearchSourceBuilder().query(termsLookupQuery());
 
-        transportAction.doExecute(null, new SearchRequest().source(builder), listener);
+        actionWithRealDao().doExecute(null, new SearchRequest().source(builder), listener);
 
         ArgumentCaptor<Exception> captor = ArgumentCaptor.forClass(Exception.class);
         verify(listener).onFailure(captor.capture());
         assertTrue(captor.getValue() instanceof SearchRelevanceException);
         assertEquals(RestStatus.BAD_REQUEST, ((SearchRelevanceException) captor.getValue()).status());
         assertTrue(captor.getValue().getMessage().contains("terms query with a lookup"));
-        verifyNoInteractions(manager);
+        verifyNoInteractions(client, pluginClient);
     }
 
     /** A refusal reaches the listener once, and an exception the listener throws on it is not reported as a search failure. */
     public void testDoExecute_whenTheListenerThrowsOnARefusal_callsItOnce() {
-        SearchRelevanceIndicesManager manager = mock(SearchRelevanceIndicesManager.class);
-        transportAction = new SearchExperimentTransportAction(transportService, actionFilters, new ExperimentDao(manager));
         SearchSourceBuilder builder = new SearchSourceBuilder().postFilter(QueryBuilders.matchAllQuery());
         doThrow(new IllegalStateException("listener failed")).when(listener).onFailure(any());
 
-        expectThrows(IllegalStateException.class, () -> transportAction.doExecute(null, new SearchRequest().source(builder), listener));
+        expectThrows(IllegalStateException.class, () -> actionWithRealDao().doExecute(null, new SearchRequest().source(builder), listener));
 
         verify(listener, times(1)).onFailure(any());
-        verifyNoInteractions(manager);
+        verifyNoInteractions(client, pluginClient);
+    }
+
+    private SearchExperimentTransportAction actionWithRealDao() {
+        return new SearchExperimentTransportAction(
+            transportService,
+            actionFilters,
+            new ExperimentDao(indicesManager(client, pluginClient))
+        );
     }
 }

@@ -12,7 +12,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import java.util.Map;
 
@@ -22,17 +22,8 @@ import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.update.UpdateResponse;
-import org.opensearch.common.unit.TimeValue;
 import org.opensearch.core.action.ActionListener;
-import org.opensearch.core.rest.RestStatus;
-import org.opensearch.index.query.QueryBuilders;
-import org.opensearch.index.query.TermsQueryBuilder;
-import org.opensearch.indices.TermsLookup;
 import org.opensearch.search.builder.SearchSourceBuilder;
-import org.opensearch.search.sort.SortBuilders;
-import org.opensearch.search.sort.SortOrder;
-import org.opensearch.searchrelevance.exception.SearchRelevanceException;
-import org.opensearch.searchrelevance.indices.SearchFailureStatus;
 import org.opensearch.searchrelevance.indices.SearchRelevanceIndices;
 import org.opensearch.searchrelevance.indices.SearchRelevanceIndicesManager;
 import org.opensearch.test.OpenSearchTestCase;
@@ -41,6 +32,8 @@ public class ExperimentDaoTests extends OpenSearchTestCase {
 
     @Mock
     private SearchRelevanceIndicesManager searchRelevanceIndicesManager;
+    @Mock
+    private ActionListener<SearchResponse> searchListener;
 
     private ExperimentDao experimentDao;
 
@@ -167,63 +160,13 @@ public class ExperimentDaoTests extends OpenSearchTestCase {
         assertSame(expectedException, exceptionCaptor.getValue());
     }
 
-    @SuppressWarnings("unchecked")
-    private SearchSourceBuilder searchedSource() {
-        ArgumentCaptor<SearchSourceBuilder> captor = ArgumentCaptor.forClass(SearchSourceBuilder.class);
-        verify(searchRelevanceIndicesManager).listDocsBySearchRequest(
-            captor.capture(),
-            eq(SearchRelevanceIndices.EXPERIMENT),
-            eq(SearchFailureStatus.CHECKED_CALLER_SEARCH),
-            any(ActionListener.class)
-        );
-        return captor.getValue();
-    }
+    /** The experiment search delegates to the checked system index search of the manager. */
+    public void testSearchExperiment_delegatesToTheCheckedSystemIndexSearch() {
+        SearchSourceBuilder source = new SearchSourceBuilder();
 
-    /** A terms lookup fails with 400 and the index manager is not called. */
-    public void testSearchExperiment_withATermsLookup_failsWithoutSearching() {
-        @SuppressWarnings("unchecked")
-        ActionListener<SearchResponse> listener = mock(ActionListener.class);
-        SearchSourceBuilder source = new SearchSourceBuilder().query(new TermsQueryBuilder("name", new TermsLookup("other", "1", "vals")));
+        experimentDao.searchExperiment(source, searchListener);
 
-        experimentDao.searchExperiment(source, listener);
-
-        ArgumentCaptor<Exception> captor = ArgumentCaptor.forClass(Exception.class);
-        verify(listener).onFailure(captor.capture());
-        assertEquals(RestStatus.BAD_REQUEST, ((SearchRelevanceException) captor.getValue()).status());
-        assertTrue(
-            captor.getValue().getMessage(),
-            captor.getValue()
-                .getMessage()
-                .startsWith("The experiment search does not support terms query with a lookup; use only these query types: ")
-        );
-        verifyNoInteractions(searchRelevanceIndicesManager);
-    }
-
-    /** The searched source is a new source with the accepted parts, including a timeout of -1 that is not written. */
-    @SuppressWarnings("unchecked")
-    public void testSearchExperiment_searchesACopyWithTheAcceptedParts() {
-        SearchSourceBuilder source = new SearchSourceBuilder().query(QueryBuilders.termQuery("status", "COMPLETED"))
-            .from(10)
-            .size(5)
-            .sort(SortBuilders.fieldSort("timestamp").order(SortOrder.DESC))
-            .fetchSource(null, new String[] { "results" })
-            .trackTotalHitsUpTo(1000)
-            .timeout(TimeValue.MINUS_ONE);
-        assertFalse("toXContent does not write a timeout of -1", source.toString().contains("timeout"));
-
-        experimentDao.searchExperiment(source, mock(ActionListener.class));
-
-        SearchSourceBuilder searched = searchedSource();
-        assertNotSame(source, searched);
-        assertEquals(source.toString(), searched.toString());
-        assertEquals(TimeValue.MINUS_ONE, searched.timeout());
-    }
-
-    /** No source searches all experiments. */
-    @SuppressWarnings("unchecked")
-    public void testSearchExperiment_withoutASource_matchesAll() {
-        experimentDao.searchExperiment(null, mock(ActionListener.class));
-
-        assertEquals(QueryBuilders.matchAllQuery(), searchedSource().query());
+        verify(searchRelevanceIndicesManager).searchSystemIndexForCaller(source, SearchRelevanceIndices.EXPERIMENT, searchListener);
+        verifyNoMoreInteractions(searchRelevanceIndicesManager);
     }
 }
