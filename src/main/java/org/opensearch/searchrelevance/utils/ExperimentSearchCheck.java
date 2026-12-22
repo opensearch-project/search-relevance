@@ -13,14 +13,16 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-import org.opensearch.common.xcontent.XContentFactory;
-import org.opensearch.common.xcontent.XContentHelper;
-import org.opensearch.core.common.bytes.BytesReference;
+import org.opensearch.core.xcontent.DeprecationHandler;
 import org.opensearch.core.xcontent.MediaTypeRegistry;
-import org.opensearch.core.xcontent.ToXContent;
-import org.opensearch.core.xcontent.XContentBuilder;
+import org.opensearch.core.xcontent.NamedXContentRegistry;
+import org.opensearch.core.xcontent.XContentHelper;
+import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.ConstantScoreQueryBuilder;
 import org.opensearch.index.query.DisMaxQueryBuilder;
@@ -70,25 +72,65 @@ public final class ExperimentSearchCheck {
         Map.entry(SimpleQueryStringBuilder.class, SimpleQueryStringBuilder.NAME)
     );
 
-    /** Top-level source fields the experiment search accepts, as the source writes them. */
-    static final Set<String> ACCEPTED_FIELDS = Set.of("query", "from", "size", "sort", "_source", "track_total_hits", "timeout");
-
-    /** The accepted fields as a sorted, comma-separated list, for messages. */
-    static final String ACCEPTED_FIELDS_TEXT = String.join(", ", new TreeSet<>(ACCEPTED_FIELDS));
-
-    /** The accepted query types as a sorted, comma-separated list, for messages. */
-    static final String ACCEPTED_QUERIES_TEXT = String.join(
-        ", ",
-        new TreeSet<>(
-            Stream.concat(
-                LEAF_QUERIES.values().stream(),
-                Stream.of(BoolQueryBuilder.NAME, ConstantScoreQueryBuilder.NAME, DisMaxQueryBuilder.NAME, "terms without a lookup")
-            ).toList()
-        )
+    /** Queries with clauses, with their names and clauses. The clauses are checked too. */
+    private static final Map<Class<? extends QueryBuilder>, CompoundQuery> COMPOUND_QUERIES = Map.of(
+        BoolQueryBuilder.class,
+        new CompoundQuery(BoolQueryBuilder.NAME, query -> {
+            BoolQueryBuilder bool = (BoolQueryBuilder) query;
+            return Stream.of(bool.must(), bool.should(), bool.mustNot(), bool.filter()).flatMap(List::stream).toList();
+        }),
+        ConstantScoreQueryBuilder.class,
+        new CompoundQuery(ConstantScoreQueryBuilder.NAME, query -> List.of(((ConstantScoreQueryBuilder) query).innerQuery())),
+        DisMaxQueryBuilder.class,
+        new CompoundQuery(DisMaxQueryBuilder.NAME, query -> ((DisMaxQueryBuilder) query).innerQueries())
     );
 
-    /** The accepted sort kinds, for messages. */
-    static final String ACCEPTED_SORTS_TEXT = ScoreSortBuilder.NAME + ", field sort without nested options";
+    /** The accepted top-level source fields, as the source writes them, in the order {@link #acceptedParts} copies them. */
+    private static final List<AcceptedField> ACCEPTED = List.of(
+        new AcceptedField("query", (source, copy) -> copy.query(source.query())),
+        new AcceptedField("from", (source, copy) -> {
+            if (source.from() >= 0) {
+                copy.from(source.from());
+            }
+        }),
+        new AcceptedField("size", (source, copy) -> {
+            if (source.size() >= 0) {
+                copy.size(source.size());
+            }
+        }),
+        new AcceptedField("sort", (source, copy) -> {
+            if (source.sorts() != null) {
+                source.sorts().forEach(copy::sort);
+            }
+        }),
+        new AcceptedField("_source", (source, copy) -> copy.fetchSource(source.fetchSource())),
+        new AcceptedField("track_total_hits", (source, copy) -> {
+            if (source.trackTotalHitsUpTo() != null) {
+                copy.trackTotalHitsUpTo(source.trackTotalHitsUpTo());
+            }
+        }),
+        new AcceptedField("timeout", (source, copy) -> copy.timeout(source.timeout()))
+    );
+
+    private static final Set<String> ACCEPTED_FIELDS = ACCEPTED.stream().map(AcceptedField::name).collect(Collectors.toUnmodifiableSet());
+
+    private static final String ACCEPTED_FIELDS_TEXT = "source fields: " + String.join(", ", new TreeSet<>(ACCEPTED_FIELDS));
+
+    private static final String ACCEPTED_QUERIES_TEXT = "query types: "
+        + String.join(
+            ", ",
+            new TreeSet<>(
+                Stream.of(
+                    LEAF_QUERIES.values().stream(),
+                    COMPOUND_QUERIES.values().stream().map(CompoundQuery::name),
+                    Stream.of("terms without a lookup")
+                ).flatMap(Function.identity()).toList()
+            )
+        );
+
+    private static final String UNREADABLE_SOURCE = "a source that cannot be read back";
+
+    private static final String ACCEPTED_SORTS_TEXT = "sort kinds: " + ScoreSortBuilder.NAME + ", field sort without nested options";
 
     private ExperimentSearchCheck() {}
 
@@ -99,14 +141,16 @@ public final class ExperimentSearchCheck {
      * @param accepted names the accepted parts of the same kind, such as the accepted query types for a refused query
      */
     public record Refusal(String part, String accepted) {
-        /**
-         * Builds the message for the caller.
-         *
-         * @return the message, which names the refused part and the accepted parts of its kind
-         */
+        /** @return the message for the caller */
         public String message() {
             return "The experiment search does not support " + part + "; use only these " + accepted;
         }
+    }
+
+    private record AcceptedField(String name, BiConsumer<SearchSourceBuilder, SearchSourceBuilder> copier) {
+    }
+
+    private record CompoundQuery(String name, Function<QueryBuilder, List<QueryBuilder>> clauses) {
     }
 
     /**
@@ -121,94 +165,80 @@ public final class ExperimentSearchCheck {
         }
         Optional<String> refusedField = refusedField(source);
         if (refusedField.isPresent()) {
-            return Optional.of(new Refusal(refusedField.get(), "source fields: " + ACCEPTED_FIELDS_TEXT));
+            return Optional.of(new Refusal(refusedField.get(), ACCEPTED_FIELDS_TEXT));
         }
         if (source.sorts() != null) {
             for (SortBuilder<?> sort : source.sorts()) {
-                if (isAcceptedSort(sort) == false) {
-                    String nested = sort.getClass() == FieldSortBuilder.class ? " with nested options" : "";
-                    return Optional.of(
-                        new Refusal("sort [" + sort.getWriteableName() + "]" + nested, "sort kinds: " + ACCEPTED_SORTS_TEXT)
-                    );
+                Optional<String> refusedSort = refusedSort(sort);
+                if (refusedSort.isPresent()) {
+                    return Optional.of(new Refusal(refusedSort.get(), ACCEPTED_SORTS_TEXT));
                 }
             }
         }
         return source.query() == null
             ? Optional.empty()
-            : refusedQuery(source.query()).map(part -> new Refusal(part, "query types: " + ACCEPTED_QUERIES_TEXT));
+            : refusedQuery(source.query()).map(part -> new Refusal(part, ACCEPTED_QUERIES_TEXT));
     }
 
     /**
-     * Copies the accepted parts of a search source into a new source. A part that is not on the allowlist is not
-     * copied, also when {@code toXContent} does not write it and the check therefore cannot see it.
+     * Copies the accepted parts of a search source into a new source, so that a part outside the allowlist is never
+     * searched. Run {@link #refusal} first: the query and the sorts are copied as they are.
      *
      * @param source the caller's search source; null gives an empty source
-     * @return a new source with only the query, from, size, sorts, _source, track_total_hits and timeout of the source
+     * @return a new source with only the accepted parts of the source
      */
     public static SearchSourceBuilder acceptedParts(SearchSourceBuilder source) {
         SearchSourceBuilder copy = new SearchSourceBuilder();
-        if (source == null) {
-            return copy;
+        if (source != null) {
+            ACCEPTED.forEach(field -> field.copier().accept(source, copy));
         }
-        copy.query(source.query());
-        if (source.from() >= 0) {
-            copy.from(source.from());
-        }
-        if (source.size() >= 0) {
-            copy.size(source.size());
-        }
-        if (source.sorts() != null) {
-            source.sorts().forEach(copy::sort);
-        }
-        copy.fetchSource(source.fetchSource());
-        if (source.trackTotalHitsUpTo() != null) {
-            copy.trackTotalHitsUpTo(source.trackTotalHitsUpTo());
-        }
-        copy.timeout(source.timeout());
         return copy;
     }
 
     /**
-     * Names the first refused part of a search source.
-     *
-     * @param source the caller's search source; null is accepted
-     * @return the name of the first refused part, or empty when the whole source is accepted
-     */
-    static Optional<String> refusedPart(SearchSourceBuilder source) {
-        return refusal(source).map(Refusal::part);
-    }
-
-    /**
-     * Names the first top-level field outside the allowlist. The source is read back from its own XContent, so a field
-     * added to the source later is refused until it is reviewed here. A part that the XContent does not write is not
-     * refused here, and {@link #acceptedParts} does not copy it.
+     * Names the first top-level field outside the allowlist, in sorted order. The source is read back from its own
+     * XContent, so a field added to the source later is refused until it is reviewed here. A part that the XContent does
+     * not write is not refused here: {@link #acceptedParts} still copies it when it is accepted, and drops any other.
      */
     private static Optional<String> refusedField(SearchSourceBuilder source) {
-        Map<String, Object> fields;
-        try (XContentBuilder builder = XContentFactory.jsonBuilder()) {
-            source.toXContent(builder, ToXContent.EMPTY_PARAMS);
-            fields = XContentHelper.convertToMap(BytesReference.bytes(builder), false, MediaTypeRegistry.JSON).v2();
+        TreeSet<String> refused = new TreeSet<>();
+        try (
+            XContentParser parser = MediaTypeRegistry.JSON.xContent()
+                .createParser(
+                    NamedXContentRegistry.EMPTY,
+                    DeprecationHandler.THROW_UNSUPPORTED_OPERATION,
+                    XContentHelper.toXContent(source, MediaTypeRegistry.JSON, false).streamInput()
+                )
+        ) {
+            if (parser.nextToken() != XContentParser.Token.START_OBJECT) {
+                return Optional.of(UNREADABLE_SOURCE);
+            }
+            while (parser.nextToken() == XContentParser.Token.FIELD_NAME) {
+                String field = parser.currentName();
+                parser.nextToken();
+                parser.skipChildren();
+                if (ACCEPTED_FIELDS.contains(field) == false) {
+                    refused.add(field);
+                }
+            }
         } catch (IOException | RuntimeException e) {
-            return Optional.of("a source that cannot be read back");
+            return Optional.of(UNREADABLE_SOURCE);
         }
-        return new TreeSet<>(fields.keySet()).stream()
-            .filter(field -> ACCEPTED_FIELDS.contains(field) == false)
-            .findFirst()
-            .map(field -> "source field [" + field + "]");
+        return refused.stream().findFirst().map(field -> "source field [" + field + "]");
     }
 
-    private static boolean isAcceptedSort(SortBuilder<?> sort) {
+    private static Optional<String> refusedSort(SortBuilder<?> sort) {
         if (sort.getClass() == ScoreSortBuilder.class) {
-            return true;
+            return Optional.empty();
         }
         if (sort.getClass() != FieldSortBuilder.class) {
-            return false;
+            return Optional.of("sort [" + sort.getWriteableName() + "]");
         }
         FieldSortBuilder fieldSort = (FieldSortBuilder) sort;
         // A nested sort carries its own filter query.
         @SuppressWarnings("deprecation")
-        boolean hasNestedFilter = fieldSort.getNestedFilter() != null || fieldSort.getNestedPath() != null;
-        return fieldSort.getNestedSort() == null && hasNestedFilter == false;
+        boolean nested = fieldSort.getNestedSort() != null || fieldSort.getNestedFilter() != null || fieldSort.getNestedPath() != null;
+        return nested ? Optional.of("sort [" + FieldSortBuilder.NAME + "] with nested options") : Optional.empty();
     }
 
     private static Optional<String> refusedQuery(QueryBuilder query) {
@@ -219,26 +249,14 @@ public final class ExperimentSearchCheck {
         if (type == TermsQueryBuilder.class) {
             return ((TermsQueryBuilder) query).termsLookup() == null ? Optional.empty() : Optional.of("terms query with a lookup");
         }
-        if (type == BoolQueryBuilder.class) {
-            BoolQueryBuilder bool = (BoolQueryBuilder) query;
-            return firstRefused(List.of(bool.must(), bool.should(), bool.mustNot(), bool.filter()));
+        CompoundQuery compound = COMPOUND_QUERIES.get(type);
+        if (compound == null) {
+            return Optional.of("query [" + query.getName() + "]");
         }
-        if (type == ConstantScoreQueryBuilder.class) {
-            return refusedQuery(((ConstantScoreQueryBuilder) query).innerQuery());
-        }
-        if (type == DisMaxQueryBuilder.class) {
-            return firstRefused(List.of(((DisMaxQueryBuilder) query).innerQueries()));
-        }
-        return Optional.of("query [" + query.getName() + "]");
-    }
-
-    private static Optional<String> firstRefused(List<List<QueryBuilder>> clauseLists) {
-        for (List<QueryBuilder> clauses : clauseLists) {
-            for (QueryBuilder clause : clauses) {
-                Optional<String> refused = refusedQuery(clause);
-                if (refused.isPresent()) {
-                    return refused;
-                }
+        for (QueryBuilder clause : compound.clauses().apply(query)) {
+            Optional<String> refused = refusedQuery(clause);
+            if (refused.isPresent()) {
+                return refused;
             }
         }
         return Optional.empty();

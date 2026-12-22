@@ -7,23 +7,43 @@
  */
 package org.opensearch.searchrelevance.utils;
 
-import static org.opensearch.searchrelevance.utils.ExperimentSearchCheck.refusedPart;
+import static org.opensearch.searchrelevance.util.TestUtils.termsLookupQuery;
 
+import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
 
+import org.apache.lucene.search.join.ScoreMode;
+import org.opensearch.common.settings.Settings;
 import org.opensearch.common.unit.TimeValue;
+import org.opensearch.common.xcontent.json.JsonXContent;
 import org.opensearch.core.ParseField;
+import org.opensearch.core.common.io.stream.StreamOutput;
+import org.opensearch.core.xcontent.DeprecationHandler;
+import org.opensearch.core.xcontent.NamedXContentRegistry;
+import org.opensearch.core.xcontent.ToXContent;
+import org.opensearch.core.xcontent.XContentBuilder;
+import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.ConstantScoreQueryBuilder;
 import org.opensearch.index.query.DisMaxQueryBuilder;
+import org.opensearch.index.query.MatchNoneQueryBuilder;
 import org.opensearch.index.query.MoreLikeThisQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilders;
+import org.opensearch.index.query.TemplateQueryBuilder;
 import org.opensearch.index.query.TermQueryBuilder;
 import org.opensearch.index.query.TermsQueryBuilder;
 import org.opensearch.index.query.WrapperQueryBuilder;
-import org.opensearch.indices.TermsLookup;
 import org.opensearch.script.Script;
+import org.opensearch.search.SearchExtBuilder;
+import org.opensearch.search.SearchModule;
 import org.opensearch.search.aggregations.AggregationBuilders;
 import org.opensearch.search.builder.PointInTimeBuilder;
 import org.opensearch.search.builder.SearchSourceBuilder;
@@ -32,6 +52,7 @@ import org.opensearch.search.fetch.subphase.highlight.HighlightBuilder;
 import org.opensearch.search.rescore.QueryRescorerBuilder;
 import org.opensearch.search.slice.SliceBuilder;
 import org.opensearch.search.sort.NestedSortBuilder;
+import org.opensearch.search.sort.ScriptSortBuilder;
 import org.opensearch.search.sort.SortBuilders;
 import org.opensearch.search.sort.SortOrder;
 import org.opensearch.search.suggest.SuggestBuilder;
@@ -41,8 +62,14 @@ import org.opensearch.test.OpenSearchTestCase;
 /** Tests the allowlist the experiment search applies to a caller's search source. */
 public class ExperimentSearchCheckTests extends OpenSearchTestCase {
 
+    private static final String PREFIX = "The experiment search does not support ";
+
     private static TermsQueryBuilder lookup() {
-        return new TermsQueryBuilder("name", new TermsLookup("other", "1", "vals"));
+        return termsLookupQuery();
+    }
+
+    private static Optional<String> refusedPart(SearchSourceBuilder source) {
+        return ExperimentSearchCheck.refusal(source).map(ExperimentSearchCheck.Refusal::part);
     }
 
     private static SearchSourceBuilder query(QueryBuilder query) {
@@ -79,7 +106,7 @@ public class ExperimentSearchCheckTests extends OpenSearchTestCase {
     public void testEachAcceptedQueryTypeIsAccepted() {
         QueryBuilder[] accepted = {
             QueryBuilders.matchAllQuery(),
-            new org.opensearch.index.query.MatchNoneQueryBuilder(),
+            new MatchNoneQueryBuilder(),
             QueryBuilders.matchQuery("f", "v"),
             QueryBuilders.matchPhraseQuery("f", "v"),
             QueryBuilders.matchPhrasePrefixQuery("f", "v"),
@@ -122,8 +149,8 @@ public class ExperimentSearchCheckTests extends OpenSearchTestCase {
         QueryBuilder[] refused = {
             new MoreLikeThisQueryBuilder(new String[] { "f" }, new String[] { "text" }, null),
             new WrapperQueryBuilder("{\"match_all\":{}}"),
-            new org.opensearch.index.query.TemplateQueryBuilder(Map.of("match_all", Map.of())),
-            QueryBuilders.nestedQuery("p", QueryBuilders.matchAllQuery(), org.apache.lucene.search.join.ScoreMode.None),
+            new TemplateQueryBuilder(Map.of("match_all", Map.of())),
+            QueryBuilders.nestedQuery("p", QueryBuilders.matchAllQuery(), ScoreMode.None),
             QueryBuilders.functionScoreQuery(QueryBuilders.matchAllQuery()),
             QueryBuilders.boostingQuery(QueryBuilders.matchAllQuery(), QueryBuilders.matchAllQuery()),
             QueryBuilders.scriptQuery(new Script("true")),
@@ -145,14 +172,13 @@ public class ExperimentSearchCheckTests extends OpenSearchTestCase {
 
     /** A refused query names the accepted query types, including for a refused clause inside an accepted query. */
     public void testARefusedQueryNamesTheAcceptedQueryTypes() {
-        String prefix = "The experiment search does not support ";
         assertEquals(
-            prefix + "query [nested]; use only these " + QUERY_TYPES,
-            message(query(QueryBuilders.nestedQuery("p", QueryBuilders.matchAllQuery(), org.apache.lucene.search.join.ScoreMode.None)))
+            PREFIX + "query [nested]; use only these " + QUERY_TYPES,
+            message(query(QueryBuilders.nestedQuery("p", QueryBuilders.matchAllQuery(), ScoreMode.None)))
         );
-        assertEquals(prefix + "terms query with a lookup; use only these " + QUERY_TYPES, message(query(lookup())));
+        assertEquals(PREFIX + "terms query with a lookup; use only these " + QUERY_TYPES, message(query(lookup())));
         assertEquals(
-            prefix + "query [fuzzy]; use only these " + QUERY_TYPES,
+            PREFIX + "query [fuzzy]; use only these " + QUERY_TYPES,
             message(query(QueryBuilders.boolQuery().must(QueryBuilders.fuzzyQuery("f", "v"))))
         );
     }
@@ -161,11 +187,11 @@ public class ExperimentSearchCheckTests extends OpenSearchTestCase {
     public void testARefusedSortNamesTheAcceptedSortKinds() {
         String accepted = "; use only these sort kinds: _score, field sort without nested options";
         assertEquals(
-            "The experiment search does not support sort [_geo_distance]" + accepted,
+            PREFIX + "sort [_geo_distance]" + accepted,
             message(new SearchSourceBuilder().sort(SortBuilders.geoDistanceSort("loc", 0, 0)))
         );
         assertEquals(
-            "The experiment search does not support sort [field_sort] with nested options" + accepted,
+            PREFIX + "sort [field_sort] with nested options" + accepted,
             message(new SearchSourceBuilder().sort(SortBuilders.fieldSort("f").setNestedSort(new NestedSortBuilder("p"))))
         );
     }
@@ -173,8 +199,8 @@ public class ExperimentSearchCheckTests extends OpenSearchTestCase {
     /** A refused source field names the accepted source fields. */
     public void testARefusedFieldNamesTheAcceptedFields() {
         assertEquals(
-            "The experiment search does not support source field [post_filter]; "
-                + "use only these source fields: _source, from, query, size, sort, timeout, track_total_hits",
+            PREFIX
+                + "source field [post_filter]; use only these source fields: _source, from, query, size, sort, timeout, track_total_hits",
             message(new SearchSourceBuilder().postFilter(QueryBuilders.matchAllQuery()))
         );
     }
@@ -203,7 +229,27 @@ public class ExperimentSearchCheckTests extends OpenSearchTestCase {
             new SearchSourceBuilder().indexBoost("i", 2f),
             new SearchSourceBuilder().searchAfter(new Object[] { 1 }),
             new SearchSourceBuilder().terminateAfter(5),
-            new SearchSourceBuilder().profile(true) };
+            new SearchSourceBuilder().profile(true),
+            new SearchSourceBuilder().version(true),
+            new SearchSourceBuilder().seqNoAndPrimaryTerm(true),
+            new SearchSourceBuilder().trackScores(true),
+            new SearchSourceBuilder().fetchField("f"),
+            new SearchSourceBuilder().slice(new SliceBuilder(0, 2)),
+            new SearchSourceBuilder().pointInTimeBuilder(new PointInTimeBuilder("id")),
+            new SearchSourceBuilder().stats(List.of("group")),
+            new SearchSourceBuilder().ext(List.of(new TestExt())),
+            new SearchSourceBuilder().includeNamedQueriesScores(true),
+            new SearchSourceBuilder().derivedField("d", "keyword", new Script("emit('x')")),
+            new SearchSourceBuilder().verbosePipeline(true),
+            new SearchSourceBuilder().searchPipelineSource(Map.of("request_processors", List.of())) };
+    }
+
+    /** With several refused fields, the first one in sorted order is named, not the first one written. */
+    public void testTheFirstRefusedFieldInSortedOrderIsNamed() {
+        SearchSourceBuilder source = new SearchSourceBuilder().postFilter(QueryBuilders.matchAllQuery())
+            .aggregation(AggregationBuilders.terms("t").field("f"));
+        assertTrue(source.toString().indexOf("post_filter") < source.toString().indexOf("aggregations"));
+        assertEquals("source field [aggregations]", refusedPart(source).orElseThrow());
     }
 
     /** Every source field outside the list is refused. */
@@ -213,37 +259,42 @@ public class ExperimentSearchCheckTests extends OpenSearchTestCase {
         }
     }
 
-    /** The copy carries every accepted part, and the accepted parts are the accepted fields. */
-    public void testTheCopyCarriesEveryAcceptedPart() throws java.io.IOException {
+    /** The copy equals a source built with only the accepted parts. */
+    public void testTheCopyCarriesEveryAcceptedPart() {
         SearchSourceBuilder copy = ExperimentSearchCheck.acceptedParts(documentedSource());
-        assertEquals(documentedSource().toString(), copy.toString());
-        assertEquals(
-            ExperimentSearchCheck.ACCEPTED_FIELDS,
-            org.opensearch.common.xcontent.XContentHelper.convertToMap(
-                org.opensearch.core.common.bytes.BytesReference.bytes(
-                    copy.toXContent(
-                        org.opensearch.common.xcontent.XContentFactory.jsonBuilder(),
-                        org.opensearch.core.xcontent.ToXContent.EMPTY_PARAMS
-                    )
-                ),
-                false,
-                org.opensearch.core.xcontent.MediaTypeRegistry.JSON
-            ).v2().keySet()
-        );
+        assertEquals(documentedSource(), copy);
+        assertNotSame(documentedSource().sorts(), copy.sorts());
     }
 
-    /** The copy carries no other part, whether or not the check refuses it. */
+    /** A timeout of -1, which the source does not write, is copied, because timeout is accepted. */
+    public void testTheCopyCarriesATimeoutThatIsNotWritten() {
+        SearchSourceBuilder source = new SearchSourceBuilder().timeout(TimeValue.MINUS_ONE);
+        assertFalse(source.toString().contains("timeout"));
+        assertEquals(source, ExperimentSearchCheck.acceptedParts(source));
+    }
+
+    /** track_total_hits true and false are copied. */
+    public void testTheCopyCarriesTrackTotalHits() {
+        for (boolean track : new boolean[] { true, false }) {
+            SearchSourceBuilder source = new SearchSourceBuilder().trackTotalHits(track);
+            assertEquals(String.valueOf(track), source, ExperimentSearchCheck.acceptedParts(source));
+        }
+    }
+
+    /** The copy carries no other part, whether or not the check refuses it or the source writes it. */
     public void testTheCopyCarriesNoOtherPart() {
         for (SearchSourceBuilder source : sourcesWithOtherFields()) {
-            assertEquals(source.toString(), "{}", ExperimentSearchCheck.acceptedParts(source).toString());
+            SearchSourceBuilder copy = ExperimentSearchCheck.acceptedParts(source);
+            assertEquals(source.toString(), new SearchSourceBuilder(), copy);
+            assertNull(copy.searchPipelineSource());
         }
-        assertEquals("{}", ExperimentSearchCheck.acceptedParts(null).toString());
+        assertEquals(new SearchSourceBuilder(), ExperimentSearchCheck.acceptedParts(null));
     }
 
     /** An inline search pipeline is refused. */
     public void testAnInlineSearchPipelineIsRefused() {
         SearchSourceBuilder source = new SearchSourceBuilder().searchPipelineSource(
-            Map.of("request_processors", java.util.List.of(Map.of("filter_query", Map.of("query", Map.of("match_all", Map.of())))))
+            Map.of("request_processors", List.of(Map.of("filter_query", Map.of("query", Map.of("match_all", Map.of())))))
         );
         assertEquals("source field [search_pipeline]", refusedPart(source).orElseThrow());
     }
@@ -251,9 +302,7 @@ public class ExperimentSearchCheckTests extends OpenSearchTestCase {
     /** Sorts other than a plain field or the score are refused, and so is a nested field sort, which carries a filter. */
     public void testOnlyPlainSortsAreAccepted() {
         SearchSourceBuilder[] refused = {
-            new SearchSourceBuilder().sort(
-                SortBuilders.scriptSort(new Script("1"), org.opensearch.search.sort.ScriptSortBuilder.ScriptSortType.NUMBER)
-            ),
+            new SearchSourceBuilder().sort(SortBuilders.scriptSort(new Script("1"), ScriptSortBuilder.ScriptSortType.NUMBER)),
             new SearchSourceBuilder().sort(SortBuilders.geoDistanceSort("loc", 0, 0)),
             new SearchSourceBuilder().sort(SortBuilders.fieldSort("f").setNestedSort(new NestedSortBuilder("p").setFilter(lookup()))),
             new SearchSourceBuilder().sort(SortBuilders.fieldSort("f").setNestedSort(new NestedSortBuilder("p"))) };
@@ -264,22 +313,22 @@ public class ExperimentSearchCheckTests extends OpenSearchTestCase {
 
     /** Source fields that only change what a hit carries, or how the search is run, are refused too. */
     public void testFetchAndExecutionFieldsAreRefused() {
-        Map<String, SearchSourceBuilder> refused = new java.util.LinkedHashMap<>();
+        Map<String, SearchSourceBuilder> refused = new LinkedHashMap<>();
         refused.put("pit", new SearchSourceBuilder().pointInTimeBuilder(new PointInTimeBuilder("id")));
         refused.put("slice", new SearchSourceBuilder().slice(new SliceBuilder(0, 2)));
-        refused.put("ext", new SearchSourceBuilder().ext(java.util.List.of(new TestExt())));
+        refused.put("ext", new SearchSourceBuilder().ext(List.of(new TestExt())));
         refused.put("derived", new SearchSourceBuilder().derivedField("d", "keyword", new Script("emit('x')")));
         refused.put("version", new SearchSourceBuilder().version(true));
         refused.put("seq_no_primary_term", new SearchSourceBuilder().seqNoAndPrimaryTerm(true));
         refused.put("track_scores", new SearchSourceBuilder().trackScores(true));
-        refused.put("stats", new SearchSourceBuilder().stats(java.util.List.of("group")));
+        refused.put("stats", new SearchSourceBuilder().stats(List.of("group")));
         refused.put("include_named_queries_score", new SearchSourceBuilder().includeNamedQueriesScores(true));
         refused.put("verbose_pipeline", new SearchSourceBuilder().verbosePipeline(true));
         refused.forEach((field, source) -> assertEquals(field, "source field [" + field + "]", refusedPart(source).orElse("accepted")));
     }
 
     /** Empty parts have no effect and are accepted; the same parts with content are refused. */
-    public void testEmptyPartsOfAParsedSourceAreAccepted() throws java.io.IOException {
+    public void testEmptyPartsOfAParsedSourceAreAccepted() throws IOException {
         for (String json : new String[] { "{\"sort\":[]}", "{\"aggs\":{}}", "{\"ext\":{}}" }) {
             assertTrue(json, refusedPart(parse(json)).isEmpty());
         }
@@ -291,15 +340,15 @@ public class ExperimentSearchCheckTests extends OpenSearchTestCase {
      * core upgrade fails here and is reviewed for whether {@code toXContent} writes it.
      */
     public void testTheSourceKeysAreTheReviewedOnes() throws IllegalAccessException {
-        java.util.Set<String> keys = new java.util.TreeSet<>();
-        for (java.lang.reflect.Field field : SearchSourceBuilder.class.getFields()) {
-            if (java.lang.reflect.Modifier.isStatic(field.getModifiers()) && field.getType() == ParseField.class) {
+        Set<String> keys = new TreeSet<>();
+        for (Field field : SearchSourceBuilder.class.getFields()) {
+            if (Modifier.isStatic(field.getModifiers()) && field.getType() == ParseField.class) {
                 keys.add(((ParseField) field.get(null)).getPreferredName());
             }
         }
         assertEquals(
-            new java.util.TreeSet<>(
-                java.util.List.of(
+            new TreeSet<>(
+                List.of(
                     "_source",
                     "aggregations",
                     "aggs",
@@ -343,36 +392,27 @@ public class ExperimentSearchCheckTests extends OpenSearchTestCase {
         );
     }
 
-    private static SearchSourceBuilder parse(String json) throws java.io.IOException {
-        org.opensearch.core.xcontent.NamedXContentRegistry registry = new org.opensearch.core.xcontent.NamedXContentRegistry(
-            new org.opensearch.search.SearchModule(org.opensearch.common.settings.Settings.EMPTY, java.util.List.of()).getNamedXContents()
-        );
+    private static SearchSourceBuilder parse(String json) throws IOException {
+        NamedXContentRegistry registry = new NamedXContentRegistry(new SearchModule(Settings.EMPTY, List.of()).getNamedXContents());
         try (
-            org.opensearch.core.xcontent.XContentParser parser = org.opensearch.common.xcontent.json.JsonXContent.jsonXContent.createParser(
-                registry,
-                org.opensearch.core.xcontent.DeprecationHandler.THROW_UNSUPPORTED_OPERATION,
-                json
-            )
+            XContentParser parser = JsonXContent.jsonXContent.createParser(registry, DeprecationHandler.THROW_UNSUPPORTED_OPERATION, json)
         ) {
             return SearchSourceBuilder.fromXContent(parser);
         }
     }
 
     /** A minimal search extension, standing in for one a plugin registers. */
-    private static final class TestExt extends org.opensearch.search.SearchExtBuilder {
+    private static final class TestExt extends SearchExtBuilder {
         @Override
         public String getWriteableName() {
             return "test_ext";
         }
 
         @Override
-        public void writeTo(org.opensearch.core.common.io.stream.StreamOutput out) {}
+        public void writeTo(StreamOutput out) {}
 
         @Override
-        public org.opensearch.core.xcontent.XContentBuilder toXContent(
-            org.opensearch.core.xcontent.XContentBuilder builder,
-            org.opensearch.core.xcontent.ToXContent.Params params
-        ) throws java.io.IOException {
+        public XContentBuilder toXContent(XContentBuilder builder, ToXContent.Params params) throws IOException {
             return builder.field("test_ext", true);
         }
 
