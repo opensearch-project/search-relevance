@@ -141,7 +141,11 @@ public final class ExperimentSearchCheck {
      * @param accepted names the accepted parts of the same kind, such as the accepted query types for a refused query
      */
     public record Refusal(String part, String accepted) {
-        /** @return the message for the caller */
+        /**
+         * Builds the message for the caller.
+         *
+         * @return the message, which names the refused part and the accepted parts of its kind
+         */
         public String message() {
             return "The experiment search does not support " + part + "; use only these " + accepted;
         }

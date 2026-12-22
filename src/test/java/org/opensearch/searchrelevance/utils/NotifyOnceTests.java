@@ -13,13 +13,19 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import java.util.ArrayList;
+import java.util.List;
+
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
 import org.junit.Before;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.test.MockLogAppender;
 import org.opensearch.test.OpenSearchTestCase;
 
-/** Tests that an action's exception reaches its listener once, and that the listener's own exception is rethrown. */
+/** Tests that an action's listener is notified at most once, and that a later exception is logged and dropped. */
 public class NotifyOnceTests extends OpenSearchTestCase {
 
     @Mock
@@ -32,32 +38,51 @@ public class NotifyOnceTests extends OpenSearchTestCase {
         MockitoAnnotations.openMocks(this);
     }
 
-    /** An exception thrown before the listener is notified reaches it as the built failure. */
-    public void testAnExceptionBeforeTheListenerIsNotifiedIsReported() {
-        NotifyOnce.run(listener, once -> { throw new IllegalStateException("action failed"); }, e -> built);
+    /** An exception thrown before the listener is notified reaches the failure builder and then the listener, once. */
+    public void testAnExceptionBeforeTheListenerIsNotifiedIsReportedOnce() {
+        IllegalStateException thrown = new IllegalStateException("action failed");
+        List<RuntimeException> received = new ArrayList<>();
 
-        verify(listener).onFailure(built);
+        NotifyOnce.run(listener, once -> { throw thrown; }, e -> {
+            received.add(e);
+            return built;
+        });
+
+        assertEquals(List.of(thrown), received);
+        verify(listener, times(1)).onFailure(built);
+        verify(listener, never()).onResponse(any());
     }
 
-    /** An exception thrown after the listener was notified is rethrown, and the listener is not notified again. */
-    public void testAnExceptionAfterTheListenerWasNotifiedIsRethrown() {
-        IllegalStateException thrown = expectThrows(IllegalStateException.class, () -> NotifyOnce.run(listener, once -> {
-            once.onResponse("done");
-            throw new IllegalStateException("after the response");
-        }, e -> built));
+    /** An exception thrown after the listener was notified is logged and is not delivered. */
+    public void testAnExceptionAfterTheListenerWasNotifiedIsLoggedAndDropped() throws Exception {
+        try (MockLogAppender appender = MockLogAppender.createForLoggers(LogManager.getLogger(NotifyOnce.class))) {
+            appender.addExpectation(
+                new MockLogAppender.SeenEventExpectation(
+                    "dropped",
+                    NotifyOnce.class.getName(),
+                    Level.WARN,
+                    "Exception thrown after the listener was notified"
+                )
+            );
+            NotifyOnce.run(listener, once -> {
+                once.onResponse("done");
+                throw new IllegalStateException("after the response");
+            }, e -> built);
+            appender.assertAllExpectationsMatched();
+        }
 
-        assertEquals("after the response", thrown.getMessage());
         verify(listener).onResponse("done");
         verify(listener, never()).onFailure(any());
     }
 
-    /** An exception the listener throws on a failure is rethrown, and the listener is called once. */
-    public void testAnExceptionFromTheListenerIsRethrown() {
+    /** An exception the listener throws on the failure it is given is logged and dropped, and the listener is called once. */
+    public void testAnExceptionFromTheListenerOnAFailureIsDropped() {
         doThrow(new IllegalStateException("listener failed")).when(listener).onFailure(any());
 
-        expectThrows(IllegalStateException.class, () -> NotifyOnce.run(listener, once -> once.onFailure(built), e -> built));
+        NotifyOnce.run(listener, once -> { throw new IllegalStateException("action failed"); }, e -> built);
+        NotifyOnce.run(listener, once -> once.onFailure(built), e -> built);
 
-        verify(listener, times(1)).onFailure(any());
+        verify(listener, times(2)).onFailure(built);
     }
 
     /** The listener is notified at most once. */

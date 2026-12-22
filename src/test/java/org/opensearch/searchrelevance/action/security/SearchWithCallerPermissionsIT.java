@@ -221,6 +221,18 @@ public class SearchWithCallerPermissionsIT extends BaseSearchRelevanceIT {
         assertEquals(200, plain.getStatusLine().getStatusCode());
     }
 
+    /** The experiment list API with size and sort parameters passes the check, for a field sort and for _score. */
+    public void testTheExperimentListWithSortParametersSucceeds() throws Exception {
+        prepare();
+        for (String body : List.of(
+            "{\"size\":5,\"sort\":{\"timestamp\":{\"order\":\"desc\"}}}",
+            "{\"size\":5,\"sort\":{\"_score\":{\"order\":\"desc\"}}}"
+        )) {
+            Response response = as(READER, "GET", EXPERIMENTS_URI, body);
+            assertEquals(body, 200, response.getStatusLine().getStatusCode());
+        }
+    }
+
     /** A syntax error in an accepted experiment query is the caller's error, so it is reported as 400, not 500. */
     public void testAnExperimentQueryWithASyntaxErrorIsABadRequest() throws Exception {
         prepare();

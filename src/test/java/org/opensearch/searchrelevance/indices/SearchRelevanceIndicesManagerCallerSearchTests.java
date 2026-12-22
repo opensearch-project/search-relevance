@@ -8,15 +8,18 @@
 package org.opensearch.searchrelevance.indices;
 
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.opensearch.searchrelevance.indices.SearchRelevanceIndices.EXPERIMENT;
 import static org.opensearch.searchrelevance.indices.SearchRelevanceIndices.QUERY_SET;
+import static org.opensearch.searchrelevance.indices.SearchRelevanceIndices.SCHEDULED_JOBS;
+import static org.opensearch.searchrelevance.util.TestUtils.answerSearch;
+import static org.opensearch.searchrelevance.util.TestUtils.markIndexCurrent;
 import static org.opensearch.searchrelevance.util.TestUtils.termsLookupQuery;
 
 import java.util.Map;
@@ -30,8 +33,6 @@ import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.cluster.ClusterState;
-import org.opensearch.cluster.metadata.IndexMetadata;
-import org.opensearch.cluster.metadata.MappingMetadata;
 import org.opensearch.cluster.metadata.Metadata;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.unit.TimeValue;
@@ -241,13 +242,13 @@ public class SearchRelevanceIndicesManagerCallerSearchTests extends OpenSearchTe
         verify(client, never()).search(any(SearchRequest.class), any());
     }
 
-    /** An exception the listener throws on the response is rethrown, and is not reported to the listener as a failure. */
-    public void testAListenerExceptionIsRethrownAndNotReportedAsAFailure() {
+    /** An exception the listener throws on the response is logged and dropped, and is not reported as a failure. */
+    public void testAListenerExceptionAfterTheResponseIsDropped() {
         answerSearch(client, mock(SearchResponse.class), null);
         ActionListener<SearchResponse> listener = listener();
         doThrow(new IllegalStateException("listener failed")).when(listener).onResponse(any());
 
-        expectThrows(IllegalStateException.class, () -> indicesManager.searchAsCaller(new SearchSourceBuilder(), QUERY_SET, listener));
+        indicesManager.searchAsCaller(new SearchSourceBuilder(), QUERY_SET, listener);
 
         verify(listener).onResponse(any());
         verify(listener, never()).onFailure(any());
@@ -326,16 +327,55 @@ public class SearchRelevanceIndicesManagerCallerSearchTests extends OpenSearchTe
         return request.getValue().source();
     }
 
-    /** Makes the experiment index exist with the current schema, so the search runs without creating it. */
     private void experimentIndexIsCurrent() {
-        IndexMetadata indexMetadata = mock(IndexMetadata.class);
-        MappingMetadata mapping = mock(MappingMetadata.class);
-        when(metadata.hasIndex(EXPERIMENT.getIndexName())).thenReturn(true);
-        when(metadata.index(EXPERIMENT.getIndexName())).thenReturn(indexMetadata);
-        when(indexMetadata.mapping()).thenReturn(mapping);
-        when(mapping.sourceAsMap()).thenReturn(
-            Map.of("_meta", Map.of(SearchRelevanceIndices.META_SCHEMA_VERSION_KEY, EXPERIMENT.getSchemaVersion()))
-        );
+        markIndexCurrent(metadata, EXPERIMENT);
+    }
+
+    /** A listener that throws on a response from the protected experiment index is notified once and nothing is rethrown. */
+    public void testAListenerThatThrowsOnTheProtectedIndexIsNotifiedOnce() {
+        experimentIndexIsCurrent();
+        answerSearch(pluginClient, mock(SearchResponse.class), null);
+        ActionListener<SearchResponse> listener = listener();
+        doThrow(new IllegalStateException("listener failed")).when(listener).onResponse(any());
+
+        indicesManager.listDocsBySearchRequest(new SearchSourceBuilder(), EXPERIMENT, listener);
+
+        verify(listener).onResponse(any());
+        verify(listener, never()).onFailure(any());
+    }
+
+    /** A listener that throws on a refusal of the checked search is notified once and nothing is rethrown. */
+    public void testAListenerThatThrowsOnARefusalIsNotifiedOnce() {
+        ActionListener<SearchResponse> listener = listener();
+        doThrow(new IllegalStateException("listener failed")).when(listener).onFailure(any());
+
+        indicesManager.searchSystemIndexForCaller(new SearchSourceBuilder().query(termsLookupQuery()), EXPERIMENT, listener);
+
+        verify(listener, times(1)).onFailure(any());
+    }
+
+    /** The checked search refuses an index that the check is not reviewed for with 500, and searches nothing. */
+    public void testTheCheckedSearchRefusesAnotherIndex() {
+        ActionListener<SearchResponse> listener = listener();
+
+        indicesManager.searchSystemIndexForCaller(new SearchSourceBuilder(), QUERY_SET, listener);
+
+        ArgumentCaptor<Exception> failure = ArgumentCaptor.forClass(Exception.class);
+        verify(listener).onFailure(failure.capture());
+        assertEquals(RestStatus.INTERNAL_SERVER_ERROR, ((SearchRelevanceException) failure.getValue()).status());
+        verifyNoInteractions(client, pluginClient);
+    }
+
+    /** The scheduled job index goes through the same check. */
+    public void testTheCheckedSearchRefusesATermsLookupOnTheScheduledJobIndex() {
+        ActionListener<SearchResponse> listener = listener();
+
+        indicesManager.searchSystemIndexForCaller(new SearchSourceBuilder().query(termsLookupQuery()), SCHEDULED_JOBS, listener);
+
+        ArgumentCaptor<Exception> failure = ArgumentCaptor.forClass(Exception.class);
+        verify(listener).onFailure(failure.capture());
+        assertEquals(RestStatus.BAD_REQUEST, ((SearchRelevanceException) failure.getValue()).status());
+        verifyNoInteractions(client, pluginClient);
     }
 
     private SearchRelevanceException callerFailure() {
@@ -349,18 +389,5 @@ public class SearchRelevanceIndicesManagerCallerSearchTests extends OpenSearchTe
     @SuppressWarnings("unchecked")
     private static ActionListener<SearchResponse> listener() {
         return mock(ActionListener.class);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static void answerSearch(Client target, SearchResponse response, Exception failure) {
-        doAnswer(invocation -> {
-            ActionListener<SearchResponse> l = invocation.getArgument(1);
-            if (failure != null) {
-                l.onFailure(failure);
-            } else {
-                l.onResponse(response);
-            }
-            return null;
-        }).when(target).search(any(SearchRequest.class), any(ActionListener.class));
     }
 }

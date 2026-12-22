@@ -67,7 +67,6 @@ import reactor.util.annotation.NonNull;
  */
 @Log4j2
 public class SearchRelevanceIndicesManager {
-
     private final ClusterService clusterService;
     private final Client client;
     private final Client pluginClient;
@@ -626,12 +625,13 @@ public class SearchRelevanceIndicesManager {
     }
 
     /**
-     * Searches a system index with a caller's source, run as the plugin subject. A source that
-     * {@link ExperimentSearchCheck} refuses fails with 400 and nothing is searched; otherwise only its accepted parts
+     * Searches a system index with a caller's source, run as the plugin subject. Only the experiment and scheduled job
+     * indices are accepted, because {@link ExperimentSearchCheck} is reviewed for their searches; another index fails
+     * with 500. A source that the check refuses fails with 400 and nothing is searched; otherwise only its accepted parts
      * are searched. Errors in the caller's search keep their status; other failures are server faults.
      *
      * @param searchSourceBuilder the caller's search; null or a missing query matches all documents
-     * @param index the system index to search
+     * @param index the experiment or scheduled job index
      * @param listener receives the response, an empty response when the index does not exist, or the failure
      */
     public void searchSystemIndexForCaller(
@@ -639,16 +639,29 @@ public class SearchRelevanceIndicesManager {
         final SearchRelevanceIndices index,
         final ActionListener<SearchResponse> listener
     ) {
-        Optional<ExperimentSearchCheck.Refusal> refusal = ExperimentSearchCheck.refusal(searchSourceBuilder);
-        if (refusal.isPresent()) {
-            listener.onFailure(new SearchRelevanceException(refusal.get().message(), RestStatus.BAD_REQUEST));
+        // Not a static set: SearchRelevanceIndices loads its mappings through this class while its constants initialize.
+        if (index != SearchRelevanceIndices.EXPERIMENT && index != SearchRelevanceIndices.SCHEDULED_JOBS) {
+            log.error("Index [{}] was passed to the checked search of a system index", index.getIndexName());
+            listener.onFailure(
+                new SearchRelevanceException(
+                    "Index [" + index.getIndexName() + "] cannot be searched with a caller's source",
+                    RestStatus.INTERNAL_SERVER_ERROR
+                )
+            );
             return;
         }
-        SearchSourceBuilder accepted = ExperimentSearchCheck.acceptedParts(searchSourceBuilder);
-        if (accepted.query() == null) {
-            accepted.query(QueryBuilders.matchAllQuery());
-        }
-        listDocsBySearchRequest(accepted, index, SearchFailureStatus.CHECKED_CALLER_SEARCH, listener);
+        NotifyOnce.run(listener, once -> {
+            Optional<ExperimentSearchCheck.Refusal> refusal = ExperimentSearchCheck.refusal(searchSourceBuilder);
+            if (refusal.isPresent()) {
+                once.onFailure(new SearchRelevanceException(refusal.get().message(), RestStatus.BAD_REQUEST));
+                return;
+            }
+            SearchSourceBuilder accepted = ExperimentSearchCheck.acceptedParts(searchSourceBuilder);
+            if (accepted.query() == null) {
+                accepted.query(QueryBuilders.matchAllQuery());
+            }
+            listDocsBySearchRequest(accepted, index, SearchFailureStatus.CHECKED_CALLER_SEARCH, once);
+        }, e -> listFailure(index.getIndexName(), e, SearchFailureStatus.CHECKED_CALLER_SEARCH));
     }
 
     private SearchResponse listDocsBySearchRequest(
