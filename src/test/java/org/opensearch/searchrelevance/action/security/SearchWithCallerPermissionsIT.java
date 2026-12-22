@@ -24,6 +24,7 @@ import org.apache.hc.client5.http.impl.nio.PoolingAsyncClientConnectionManagerBu
 import org.apache.hc.client5.http.ssl.ClientTlsStrategyBuilder;
 import org.apache.hc.client5.http.ssl.NoopHostnameVerifier;
 import org.apache.hc.core5.http.HttpHost;
+import org.apache.hc.core5.http.io.entity.EntityUtils;
 import org.apache.hc.core5.ssl.SSLContextBuilder;
 import org.opensearch.client.Request;
 import org.opensearch.client.Response;
@@ -182,6 +183,12 @@ public class SearchWithCallerPermissionsIT extends BaseSearchRelevanceIT {
             ResponseException e = expectThrows(ResponseException.class, () -> as(READER, "POST", EXPERIMENTS_URI + "/_search", body));
             assertEquals(body, 400, e.getResponse().getStatusLine().getStatusCode());
         }
+        ResponseException nested = expectThrows(
+            ResponseException.class,
+            () -> as(READER, "POST", EXPERIMENTS_URI + "/_search", "{\"query\":{\"nested\":{\"path\":\"p\",\"query\":{\"match_all\":{}}}}}")
+        );
+        String message = EntityUtils.toString(nested.getResponse().getEntity());
+        assertTrue(message, message.contains("does not support query [nested]; use only these query types: bool, constant_score"));
         Response plain = as(
             READER,
             "POST",

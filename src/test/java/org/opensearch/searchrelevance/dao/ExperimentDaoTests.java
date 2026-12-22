@@ -190,7 +190,12 @@ public class ExperimentDaoTests extends OpenSearchTestCase {
         ArgumentCaptor<Exception> captor = ArgumentCaptor.forClass(Exception.class);
         verify(listener).onFailure(captor.capture());
         assertEquals(RestStatus.BAD_REQUEST, ((SearchRelevanceException) captor.getValue()).status());
-        assertTrue(captor.getValue().getMessage(), captor.getValue().getMessage().contains("terms query with a lookup"));
+        assertTrue(
+            captor.getValue().getMessage(),
+            captor.getValue()
+                .getMessage()
+                .startsWith("The experiment search does not support terms query with a lookup; use only these query types: ")
+        );
         verifyNoInteractions(searchRelevanceIndicesManager);
     }
 

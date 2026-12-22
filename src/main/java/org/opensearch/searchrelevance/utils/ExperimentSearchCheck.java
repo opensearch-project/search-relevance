@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.stream.Stream;
 
 import org.opensearch.common.xcontent.XContentFactory;
 import org.opensearch.common.xcontent.XContentHelper;
@@ -51,22 +52,22 @@ import org.opensearch.search.sort.SortBuilder;
  */
 public final class ExperimentSearchCheck {
 
-    /** Queries without children. Matched by exact class, so a plugin subclass is not accepted. */
-    private static final Set<Class<? extends QueryBuilder>> LEAF_QUERIES = Set.of(
-        MatchAllQueryBuilder.class,
-        MatchNoneQueryBuilder.class,
-        MatchQueryBuilder.class,
-        MatchPhraseQueryBuilder.class,
-        MatchPhrasePrefixQueryBuilder.class,
-        MultiMatchQueryBuilder.class,
-        TermQueryBuilder.class,
-        RangeQueryBuilder.class,
-        ExistsQueryBuilder.class,
-        IdsQueryBuilder.class,
-        PrefixQueryBuilder.class,
-        WildcardQueryBuilder.class,
-        QueryStringQueryBuilder.class,
-        SimpleQueryStringBuilder.class
+    /** Queries without children, with their names. Matched by exact class, so a plugin subclass is not accepted. */
+    private static final Map<Class<? extends QueryBuilder>, String> LEAF_QUERIES = Map.ofEntries(
+        Map.entry(MatchAllQueryBuilder.class, MatchAllQueryBuilder.NAME),
+        Map.entry(MatchNoneQueryBuilder.class, MatchNoneQueryBuilder.NAME),
+        Map.entry(MatchQueryBuilder.class, MatchQueryBuilder.NAME),
+        Map.entry(MatchPhraseQueryBuilder.class, MatchPhraseQueryBuilder.NAME),
+        Map.entry(MatchPhrasePrefixQueryBuilder.class, MatchPhrasePrefixQueryBuilder.NAME),
+        Map.entry(MultiMatchQueryBuilder.class, MultiMatchQueryBuilder.NAME),
+        Map.entry(TermQueryBuilder.class, TermQueryBuilder.NAME),
+        Map.entry(RangeQueryBuilder.class, RangeQueryBuilder.NAME),
+        Map.entry(ExistsQueryBuilder.class, ExistsQueryBuilder.NAME),
+        Map.entry(IdsQueryBuilder.class, IdsQueryBuilder.NAME),
+        Map.entry(PrefixQueryBuilder.class, PrefixQueryBuilder.NAME),
+        Map.entry(WildcardQueryBuilder.class, WildcardQueryBuilder.NAME),
+        Map.entry(QueryStringQueryBuilder.class, QueryStringQueryBuilder.NAME),
+        Map.entry(SimpleQueryStringBuilder.class, SimpleQueryStringBuilder.NAME)
     );
 
     /** Top-level source fields the experiment search accepts, as the source writes them. */
@@ -75,17 +76,36 @@ public final class ExperimentSearchCheck {
     /** The accepted fields as a sorted, comma-separated list, for messages. */
     static final String ACCEPTED_FIELDS_TEXT = String.join(", ", new TreeSet<>(ACCEPTED_FIELDS));
 
+    /** The accepted query types as a sorted, comma-separated list, for messages. */
+    static final String ACCEPTED_QUERIES_TEXT = String.join(
+        ", ",
+        new TreeSet<>(
+            Stream.concat(
+                LEAF_QUERIES.values().stream(),
+                Stream.of(BoolQueryBuilder.NAME, ConstantScoreQueryBuilder.NAME, DisMaxQueryBuilder.NAME, "terms without a lookup")
+            ).toList()
+        )
+    );
+
+    /** The accepted sort kinds, for messages. */
+    static final String ACCEPTED_SORTS_TEXT = ScoreSortBuilder.NAME + ", field sort without nested options";
+
     private ExperimentSearchCheck() {}
 
     /**
      * A part of a search source that the experiment search refuses.
      *
      * @param part names the refused part
+     * @param accepted names the accepted parts of the same kind, such as the accepted query types for a refused query
      */
-    public record Refusal(String part) {
-        /** @return the message for the caller, which names the refused part and the accepted parts */
+    public record Refusal(String part, String accepted) {
+        /**
+         * Builds the message for the caller.
+         *
+         * @return the message, which names the refused part and the accepted parts of its kind
+         */
         public String message() {
-            return "The experiment search does not support " + part + "; use only " + ACCEPTED_FIELDS_TEXT;
+            return "The experiment search does not support " + part + "; use only these " + accepted;
         }
     }
 
@@ -96,7 +116,26 @@ public final class ExperimentSearchCheck {
      * @return the first refused part, or empty when the whole source is accepted
      */
     public static Optional<Refusal> refusal(SearchSourceBuilder source) {
-        return refusedPart(source).map(Refusal::new);
+        if (source == null) {
+            return Optional.empty();
+        }
+        Optional<String> refusedField = refusedField(source);
+        if (refusedField.isPresent()) {
+            return Optional.of(new Refusal(refusedField.get(), "source fields: " + ACCEPTED_FIELDS_TEXT));
+        }
+        if (source.sorts() != null) {
+            for (SortBuilder<?> sort : source.sorts()) {
+                if (isAcceptedSort(sort) == false) {
+                    String nested = sort.getClass() == FieldSortBuilder.class ? " with nested options" : "";
+                    return Optional.of(
+                        new Refusal("sort [" + sort.getWriteableName() + "]" + nested, "sort kinds: " + ACCEPTED_SORTS_TEXT)
+                    );
+                }
+            }
+        }
+        return source.query() == null
+            ? Optional.empty()
+            : refusedQuery(source.query()).map(part -> new Refusal(part, "query types: " + ACCEPTED_QUERIES_TEXT));
     }
 
     /**
@@ -136,21 +175,7 @@ public final class ExperimentSearchCheck {
      * @return the name of the first refused part, or empty when the whole source is accepted
      */
     static Optional<String> refusedPart(SearchSourceBuilder source) {
-        if (source == null) {
-            return Optional.empty();
-        }
-        Optional<String> refusedField = refusedField(source);
-        if (refusedField.isPresent()) {
-            return refusedField;
-        }
-        if (source.sorts() != null) {
-            for (SortBuilder<?> sort : source.sorts()) {
-                if (isAcceptedSort(sort) == false) {
-                    return Optional.of("sort [" + sort.getWriteableName() + "]");
-                }
-            }
-        }
-        return source.query() == null ? Optional.empty() : refusedQuery(source.query());
+        return refusal(source).map(Refusal::part);
     }
 
     /**
@@ -188,7 +213,7 @@ public final class ExperimentSearchCheck {
 
     private static Optional<String> refusedQuery(QueryBuilder query) {
         Class<?> type = query.getClass();
-        if (LEAF_QUERIES.contains(type)) {
+        if (LEAF_QUERIES.containsKey(type)) {
             return Optional.empty();
         }
         if (type == TermsQueryBuilder.class) {

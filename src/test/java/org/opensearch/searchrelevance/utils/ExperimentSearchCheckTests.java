@@ -135,6 +135,50 @@ public class ExperimentSearchCheckTests extends OpenSearchTestCase {
         }
     }
 
+    private static final String QUERY_TYPES = "query types: bool, constant_score, dis_max, exists, ids, match, match_all, match_none, "
+        + "match_phrase, match_phrase_prefix, multi_match, prefix, query_string, range, simple_query_string, term, "
+        + "terms without a lookup, wildcard";
+
+    private static String message(SearchSourceBuilder source) {
+        return ExperimentSearchCheck.refusal(source).orElseThrow().message();
+    }
+
+    /** A refused query names the accepted query types, including for a refused clause inside an accepted query. */
+    public void testARefusedQueryNamesTheAcceptedQueryTypes() {
+        String prefix = "The experiment search does not support ";
+        assertEquals(
+            prefix + "query [nested]; use only these " + QUERY_TYPES,
+            message(query(QueryBuilders.nestedQuery("p", QueryBuilders.matchAllQuery(), org.apache.lucene.search.join.ScoreMode.None)))
+        );
+        assertEquals(prefix + "terms query with a lookup; use only these " + QUERY_TYPES, message(query(lookup())));
+        assertEquals(
+            prefix + "query [fuzzy]; use only these " + QUERY_TYPES,
+            message(query(QueryBuilders.boolQuery().must(QueryBuilders.fuzzyQuery("f", "v"))))
+        );
+    }
+
+    /** A refused sort names the accepted sort kinds. */
+    public void testARefusedSortNamesTheAcceptedSortKinds() {
+        String accepted = "; use only these sort kinds: _score, field sort without nested options";
+        assertEquals(
+            "The experiment search does not support sort [_geo_distance]" + accepted,
+            message(new SearchSourceBuilder().sort(SortBuilders.geoDistanceSort("loc", 0, 0)))
+        );
+        assertEquals(
+            "The experiment search does not support sort [field_sort] with nested options" + accepted,
+            message(new SearchSourceBuilder().sort(SortBuilders.fieldSort("f").setNestedSort(new NestedSortBuilder("p"))))
+        );
+    }
+
+    /** A refused source field names the accepted source fields. */
+    public void testARefusedFieldNamesTheAcceptedFields() {
+        assertEquals(
+            "The experiment search does not support source field [post_filter]; "
+                + "use only these source fields: _source, from, query, size, sort, timeout, track_total_hits",
+            message(new SearchSourceBuilder().postFilter(QueryBuilders.matchAllQuery()))
+        );
+    }
+
     /** A subclass of an accepted query type, as a plugin could register, is refused. */
     public void testASubclassOfAnAcceptedQueryIsRefused() {
         TermQueryBuilder subclass = new TermQueryBuilder("f", "v") {
