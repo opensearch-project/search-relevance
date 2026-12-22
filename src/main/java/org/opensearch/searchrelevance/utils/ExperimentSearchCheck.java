@@ -144,10 +144,11 @@ public final class ExperimentSearchCheck {
         /**
          * Builds the message for the caller.
          *
-         * @return the message, which names the refused part and the accepted parts of its kind
+         * @param api names the API that refuses the part, such as {@code The experiment search}
+         * @return the message, which names the API, the refused part and the accepted parts of its kind
          */
-        public String message() {
-            return "The experiment search does not support " + part + "; use only these " + accepted;
+        public String message(String api) {
+            return api + " does not support " + part + "; use only these " + accepted;
         }
     }
 

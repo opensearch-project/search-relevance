@@ -113,6 +113,6 @@ public class ScheduledJobsDao {
      * @param listener receives the response or the failure
      */
     public void listScheduledJob(SearchSourceBuilder sourceBuilder, ActionListener<SearchResponse> listener) {
-        searchRelevanceIndicesManager.searchSystemIndexForCaller(sourceBuilder, SCHEDULED_JOBS, listener);
+        searchRelevanceIndicesManager.searchSystemIndexForCaller(sourceBuilder, SCHEDULED_JOBS, "The scheduled experiment list", listener);
     }
 }

@@ -14,6 +14,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.opensearch.searchrelevance.util.TestUtils.TERMS_LOOKUP_REFUSAL;
 import static org.opensearch.searchrelevance.util.TestUtils.indicesManager;
 import static org.opensearch.searchrelevance.util.TestUtils.termsLookupQuery;
 
@@ -115,7 +116,7 @@ public class SearchExperimentTransportActionTests extends OpenSearchTestCase {
         verify(listener).onFailure(captor.capture());
         assertTrue(captor.getValue() instanceof SearchRelevanceException);
         assertEquals(RestStatus.BAD_REQUEST, ((SearchRelevanceException) captor.getValue()).status());
-        assertTrue(captor.getValue().getMessage().contains("terms query with a lookup"));
+        assertEquals("The experiment search" + TERMS_LOOKUP_REFUSAL, captor.getValue().getMessage());
         verifyNoInteractions(client, pluginClient);
     }
 

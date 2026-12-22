@@ -632,11 +632,13 @@ public class SearchRelevanceIndicesManager {
      *
      * @param searchSourceBuilder the caller's search; null or a missing query matches all documents
      * @param index the experiment or scheduled job index
+     * @param api names the API in the refusal message, such as {@code The experiment search}
      * @param listener receives the response, an empty response when the index does not exist, or the failure
      */
     public void searchSystemIndexForCaller(
         final SearchSourceBuilder searchSourceBuilder,
         final SearchRelevanceIndices index,
+        final String api,
         final ActionListener<SearchResponse> listener
     ) {
         // Not a static set: SearchRelevanceIndices loads its mappings through this class while its constants initialize.
@@ -653,7 +655,7 @@ public class SearchRelevanceIndicesManager {
         NotifyOnce.run(listener, once -> {
             Optional<ExperimentSearchCheck.Refusal> refusal = ExperimentSearchCheck.refusal(searchSourceBuilder);
             if (refusal.isPresent()) {
-                once.onFailure(new SearchRelevanceException(refusal.get().message(), RestStatus.BAD_REQUEST));
+                once.onFailure(new SearchRelevanceException(refusal.get().message(api), RestStatus.BAD_REQUEST));
                 return;
             }
             SearchSourceBuilder accepted = ExperimentSearchCheck.acceptedParts(searchSourceBuilder);

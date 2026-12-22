@@ -166,7 +166,27 @@ public class ExperimentDaoTests extends OpenSearchTestCase {
 
         experimentDao.searchExperiment(source, searchListener);
 
-        verify(searchRelevanceIndicesManager).searchSystemIndexForCaller(source, SearchRelevanceIndices.EXPERIMENT, searchListener);
+        verify(searchRelevanceIndicesManager).searchSystemIndexForCaller(
+            source,
+            SearchRelevanceIndices.EXPERIMENT,
+            "The experiment search",
+            searchListener
+        );
+        verifyNoMoreInteractions(searchRelevanceIndicesManager);
+    }
+
+    /** The experiment list delegates to the checked system index search and names the list API. */
+    public void testListExperiments_delegatesWithTheListApiName() {
+        SearchSourceBuilder source = new SearchSourceBuilder();
+
+        experimentDao.listExperiments(source, searchListener);
+
+        verify(searchRelevanceIndicesManager).searchSystemIndexForCaller(
+            source,
+            SearchRelevanceIndices.EXPERIMENT,
+            "The experiment list",
+            searchListener
+        );
         verifyNoMoreInteractions(searchRelevanceIndicesManager);
     }
 }

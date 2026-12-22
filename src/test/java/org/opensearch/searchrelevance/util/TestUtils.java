@@ -41,6 +41,11 @@ public class TestUtils {
         return XContentHelper.convertToMap(BytesReference.bytes(xContentBuilder), true, xContentBuilder.contentType()).v2();
     }
 
+    /** The end of the refusal message for {@link #termsLookupQuery()}, after the name of the API. */
+    public static final String TERMS_LOOKUP_REFUSAL = " does not support terms query with a lookup; use only these query types: bool, "
+        + "constant_score, dis_max, exists, ids, match, match_all, match_none, match_phrase, match_phrase_prefix, multi_match, "
+        + "prefix, query_string, range, simple_query_string, term, terms without a lookup, wildcard";
+
     /**
      * Builds a terms query that looks up its terms in another index.
      * @return a terms query on field name with a lookup of document 1 of index other

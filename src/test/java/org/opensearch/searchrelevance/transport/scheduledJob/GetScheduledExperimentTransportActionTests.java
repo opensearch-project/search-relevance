@@ -14,6 +14,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.opensearch.searchrelevance.util.TestUtils.TERMS_LOOKUP_REFUSAL;
 import static org.opensearch.searchrelevance.util.TestUtils.answerSearch;
 import static org.opensearch.searchrelevance.util.TestUtils.indicesManager;
 import static org.opensearch.searchrelevance.util.TestUtils.markIndexCurrent;
@@ -81,7 +82,7 @@ public class GetScheduledExperimentTransportActionTests extends OpenSearchTestCa
         ArgumentCaptor<Exception> failure = ArgumentCaptor.forClass(Exception.class);
         verify(listener).onFailure(failure.capture());
         assertEquals(RestStatus.BAD_REQUEST, ((SearchRelevanceException) failure.getValue()).status());
-        assertTrue(failure.getValue().getMessage(), failure.getValue().getMessage().contains("terms query with a lookup"));
+        assertEquals("The scheduled experiment list" + TERMS_LOOKUP_REFUSAL, failure.getValue().getMessage());
         verifyNoInteractions(client, pluginClient);
     }
 

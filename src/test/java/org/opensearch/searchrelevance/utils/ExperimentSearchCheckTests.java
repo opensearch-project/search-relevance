@@ -167,7 +167,7 @@ public class ExperimentSearchCheckTests extends OpenSearchTestCase {
         + "terms without a lookup, wildcard";
 
     private static String message(SearchSourceBuilder source) {
-        return ExperimentSearchCheck.refusal(source).orElseThrow().message();
+        return ExperimentSearchCheck.refusal(source).orElseThrow().message("The experiment search");
     }
 
     /** A refused query names the accepted query types, including for a refused clause inside an accepted query. */

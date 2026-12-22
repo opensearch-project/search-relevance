@@ -180,7 +180,18 @@ public class ExperimentDao {
      * @param listener receives the response or the failure
      */
     public void searchExperiment(SearchSourceBuilder sourceBuilder, ActionListener<SearchResponse> listener) {
-        searchRelevanceIndicesManager.searchSystemIndexForCaller(sourceBuilder, EXPERIMENT, listener);
+        searchRelevanceIndicesManager.searchSystemIndexForCaller(sourceBuilder, EXPERIMENT, "The experiment search", listener);
+    }
+
+    /**
+     * Lists experiments with the source of a list request; see
+     * {@link SearchRelevanceIndicesManager#searchSystemIndexForCaller}.
+     *
+     * @param sourceBuilder the list request's source; null or a missing query matches all experiments
+     * @param listener receives the response or the failure
+     */
+    public void listExperiments(SearchSourceBuilder sourceBuilder, ActionListener<SearchResponse> listener) {
+        searchRelevanceIndicesManager.searchSystemIndexForCaller(sourceBuilder, EXPERIMENT, "The experiment list", listener);
     }
 
     private void recordStats(Experiment experiment) {

@@ -18,6 +18,7 @@ import static org.mockito.Mockito.when;
 import static org.opensearch.searchrelevance.indices.SearchRelevanceIndices.EXPERIMENT;
 import static org.opensearch.searchrelevance.indices.SearchRelevanceIndices.QUERY_SET;
 import static org.opensearch.searchrelevance.indices.SearchRelevanceIndices.SCHEDULED_JOBS;
+import static org.opensearch.searchrelevance.util.TestUtils.TERMS_LOOKUP_REFUSAL;
 import static org.opensearch.searchrelevance.util.TestUtils.answerSearch;
 import static org.opensearch.searchrelevance.util.TestUtils.markIndexCurrent;
 import static org.opensearch.searchrelevance.util.TestUtils.termsLookupQuery;
@@ -132,7 +133,7 @@ public class SearchRelevanceIndicesManagerCallerSearchTests extends OpenSearchTe
         expected.forEach((cause, reported) -> {
             answerSearch(pluginClient, null, new OpenSearchStatusException("failed", cause));
             ActionListener<SearchResponse> listener = listener();
-            indicesManager.searchSystemIndexForCaller(new SearchSourceBuilder(), EXPERIMENT, listener);
+            indicesManager.searchSystemIndexForCaller(new SearchSourceBuilder(), EXPERIMENT, "The experiment search", listener);
             ArgumentCaptor<Exception> failure = ArgumentCaptor.forClass(Exception.class);
             verify(listener).onFailure(failure.capture());
             assertEquals(cause.name(), reported, ((SearchRelevanceException) failure.getValue()).status());
@@ -271,7 +272,12 @@ public class SearchRelevanceIndicesManagerCallerSearchTests extends OpenSearchTe
     public void testASystemIndexSearchRefusesATermsLookupWithoutSearching() {
         ActionListener<SearchResponse> listener = listener();
 
-        indicesManager.searchSystemIndexForCaller(new SearchSourceBuilder().query(termsLookupQuery()), EXPERIMENT, listener);
+        indicesManager.searchSystemIndexForCaller(
+            new SearchSourceBuilder().query(termsLookupQuery()),
+            EXPERIMENT,
+            "The experiment search",
+            listener
+        );
 
         ArgumentCaptor<Exception> failure = ArgumentCaptor.forClass(Exception.class);
         verify(listener).onFailure(failure.capture());
@@ -302,7 +308,7 @@ public class SearchRelevanceIndicesManagerCallerSearchTests extends OpenSearchTe
             .trackTotalHitsUpTo(1000)
             .timeout(TimeValue.MINUS_ONE);
 
-        indicesManager.searchSystemIndexForCaller(source, EXPERIMENT, listener());
+        indicesManager.searchSystemIndexForCaller(source, EXPERIMENT, "The experiment search", listener());
 
         SearchSourceBuilder searched = pluginSearchSource();
         assertNotSame(source, searched);
@@ -315,7 +321,7 @@ public class SearchRelevanceIndicesManagerCallerSearchTests extends OpenSearchTe
         experimentIndexIsCurrent();
         answerSearch(pluginClient, mock(SearchResponse.class), null);
 
-        indicesManager.searchSystemIndexForCaller(null, EXPERIMENT, listener());
+        indicesManager.searchSystemIndexForCaller(null, EXPERIMENT, "The experiment search", listener());
 
         assertEquals(new SearchSourceBuilder().query(QueryBuilders.matchAllQuery()), pluginSearchSource());
     }
@@ -349,7 +355,12 @@ public class SearchRelevanceIndicesManagerCallerSearchTests extends OpenSearchTe
         ActionListener<SearchResponse> listener = listener();
         doThrow(new IllegalStateException("listener failed")).when(listener).onFailure(any());
 
-        indicesManager.searchSystemIndexForCaller(new SearchSourceBuilder().query(termsLookupQuery()), EXPERIMENT, listener);
+        indicesManager.searchSystemIndexForCaller(
+            new SearchSourceBuilder().query(termsLookupQuery()),
+            EXPERIMENT,
+            "The experiment search",
+            listener
+        );
 
         verify(listener, times(1)).onFailure(any());
     }
@@ -358,7 +369,7 @@ public class SearchRelevanceIndicesManagerCallerSearchTests extends OpenSearchTe
     public void testTheCheckedSearchRefusesAnotherIndex() {
         ActionListener<SearchResponse> listener = listener();
 
-        indicesManager.searchSystemIndexForCaller(new SearchSourceBuilder(), QUERY_SET, listener);
+        indicesManager.searchSystemIndexForCaller(new SearchSourceBuilder(), QUERY_SET, "The experiment search", listener);
 
         ArgumentCaptor<Exception> failure = ArgumentCaptor.forClass(Exception.class);
         verify(listener).onFailure(failure.capture());
@@ -370,11 +381,17 @@ public class SearchRelevanceIndicesManagerCallerSearchTests extends OpenSearchTe
     public void testTheCheckedSearchRefusesATermsLookupOnTheScheduledJobIndex() {
         ActionListener<SearchResponse> listener = listener();
 
-        indicesManager.searchSystemIndexForCaller(new SearchSourceBuilder().query(termsLookupQuery()), SCHEDULED_JOBS, listener);
+        indicesManager.searchSystemIndexForCaller(
+            new SearchSourceBuilder().query(termsLookupQuery()),
+            SCHEDULED_JOBS,
+            "The scheduled experiment list",
+            listener
+        );
 
         ArgumentCaptor<Exception> failure = ArgumentCaptor.forClass(Exception.class);
         verify(listener).onFailure(failure.capture());
         assertEquals(RestStatus.BAD_REQUEST, ((SearchRelevanceException) failure.getValue()).status());
+        assertEquals("The scheduled experiment list" + TERMS_LOOKUP_REFUSAL, failure.getValue().getMessage());
         verifyNoInteractions(client, pluginClient);
     }
 

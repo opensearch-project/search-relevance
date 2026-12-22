@@ -48,7 +48,7 @@ public class GetExperimentTransportAction extends HandledTransportAction<OpenSea
                 listener,
                 LOGGER,
                 "Experiment",
-                once -> experimentDao.searchExperiment(request.getSearchSourceBuilder(), once)
+                once -> experimentDao.listExperiments(request.getSearchSourceBuilder(), once)
             );
             return;
         }
