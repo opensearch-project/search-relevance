@@ -118,14 +118,14 @@ public class SearchExperimentTransportActionTests extends OpenSearchTestCase {
         verifyNoInteractions(manager);
     }
 
-    /** A refusal reaches the listener once, even when the listener throws on it. */
+    /** A refusal reaches the listener once, and an exception the listener throws on it is not reported as a search failure. */
     public void testDoExecute_whenTheListenerThrowsOnARefusal_callsItOnce() {
         SearchRelevanceIndicesManager manager = mock(SearchRelevanceIndicesManager.class);
         transportAction = new SearchExperimentTransportAction(transportService, actionFilters, new ExperimentDao(manager));
         SearchSourceBuilder builder = new SearchSourceBuilder().postFilter(QueryBuilders.matchAllQuery());
         doThrow(new IllegalStateException("listener failed")).when(listener).onFailure(any());
 
-        transportAction.doExecute(null, new SearchRequest().source(builder), listener);
+        expectThrows(IllegalStateException.class, () -> transportAction.doExecute(null, new SearchRequest().source(builder), listener));
 
         verify(listener, times(1)).onFailure(any());
         verifyNoInteractions(manager);

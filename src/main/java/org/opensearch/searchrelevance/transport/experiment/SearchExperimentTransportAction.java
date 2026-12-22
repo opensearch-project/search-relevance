@@ -7,6 +7,8 @@
  */
 package org.opensearch.searchrelevance.transport.experiment;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.opensearch.action.search.SearchRequest;
@@ -38,10 +40,15 @@ public class SearchExperimentTransportAction extends HandledTransportAction<Sear
 
     @Override
     protected void doExecute(Task task, SearchRequest request, ActionListener<SearchResponse> listener) {
-        ActionListener<SearchResponse> once = ActionListener.notifyOnce(listener);
+        AtomicBoolean notified = new AtomicBoolean();
+        ActionListener<SearchResponse> once = ActionListener.notifyOnce(ActionListener.runBefore(listener, () -> notified.set(true)));
         try {
             experimentDao.searchExperiment(request.source(), once);
-        } catch (Exception e) {
+        } catch (RuntimeException e) {
+            if (notified.get()) {
+                // The listener already has the result, so this is the listener's own failure and not a search failure.
+                throw e;
+            }
             RestStatus status = SearchFailureStatus.CHECKED_CALLER_SEARCH.of(e);
             LOGGER.log(SearchFailureStatus.logLevel(status), "Failed to process search experiment request", e);
             once.onFailure(new SearchRelevanceException("Failed to search Experiment", e, status));
