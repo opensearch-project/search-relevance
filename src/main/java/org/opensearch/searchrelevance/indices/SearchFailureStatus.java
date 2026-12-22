@@ -8,11 +8,17 @@
 package org.opensearch.searchrelevance.indices;
 
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.Logger;
 import org.opensearch.ExceptionsHelper;
+import org.opensearch.action.search.SearchResponse;
+import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.rest.RestStatus;
+import org.opensearch.searchrelevance.exception.SearchRelevanceException;
+import org.opensearch.searchrelevance.utils.NotifyOnce;
 
 /**
  * Maps a failed search to the status its caller sees, depending on who wrote the search and whose permissions it ran with.
@@ -54,6 +60,28 @@ public enum SearchFailureStatus {
     public RestStatus of(Exception e) {
         RestStatus status = ExceptionsHelper.status(e);
         return keepsStatus.test(status) ? status : RestStatus.INTERNAL_SERVER_ERROR;
+    }
+
+    /**
+     * Runs a search transport action's search. A failure thrown before the listener is notified is logged and reported
+     * with the status this mapping gives; see {@link NotifyOnce#run}.
+     *
+     * @param listener the transport action's listener
+     * @param logger the transport action's logger
+     * @param resource names what is searched, for the log and the message
+     * @param search runs the search and notifies the listener it is given
+     */
+    public void runSearch(
+        ActionListener<SearchResponse> listener,
+        Logger logger,
+        String resource,
+        Consumer<ActionListener<SearchResponse>> search
+    ) {
+        NotifyOnce.run(listener, search, e -> {
+            RestStatus status = of(e);
+            logger.log(logLevel(status), "Failed to process search " + resource + " request", e);
+            return new SearchRelevanceException("Failed to search " + resource, e, status);
+        });
     }
 
     /**

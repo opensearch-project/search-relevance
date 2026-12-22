@@ -15,10 +15,8 @@ import org.opensearch.action.support.ActionFilters;
 import org.opensearch.action.support.HandledTransportAction;
 import org.opensearch.common.inject.Inject;
 import org.opensearch.core.action.ActionListener;
-import org.opensearch.core.rest.RestStatus;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.searchrelevance.dao.QuerySetDao;
-import org.opensearch.searchrelevance.exception.SearchRelevanceException;
 import org.opensearch.searchrelevance.indices.SearchFailureStatus;
 import org.opensearch.tasks.Task;
 import org.opensearch.transport.TransportService;
@@ -39,14 +37,11 @@ public class SearchQuerySetTransportAction extends HandledTransportAction<Search
 
     @Override
     protected void doExecute(Task task, SearchRequest request, ActionListener<SearchResponse> listener) {
-        ActionListener<SearchResponse> once = ActionListener.notifyOnce(listener);
-        try {
-            SearchSourceBuilder sourceBuilder = request.source() == null ? new SearchSourceBuilder() : request.source();
-            querySetDao.searchQuerySetAsCaller(sourceBuilder, once);
-        } catch (Exception e) {
-            RestStatus status = SearchFailureStatus.CALLER.of(e);
-            LOGGER.log(SearchFailureStatus.logLevel(status), "Failed to process search QuerySet request", e);
-            once.onFailure(new SearchRelevanceException("Failed to search QuerySet", e, status));
-        }
+        SearchFailureStatus.CALLER.runSearch(
+            listener,
+            LOGGER,
+            "QuerySet",
+            once -> querySetDao.searchQuerySetAsCaller(request.source() == null ? new SearchSourceBuilder() : request.source(), once)
+        );
     }
 }

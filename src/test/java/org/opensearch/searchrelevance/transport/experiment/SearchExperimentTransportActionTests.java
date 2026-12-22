@@ -119,8 +119,8 @@ public class SearchExperimentTransportActionTests extends OpenSearchTestCase {
         verifyNoInteractions(client, pluginClient);
     }
 
-    /** A refusal reaches the listener once, and an exception the listener throws on it is not reported as a search failure. */
-    public void testDoExecute_whenTheListenerThrowsOnARefusal_callsItOnce() {
+    /** An exception the listener throws on a refusal is rethrown, and is not reported to the listener as a search failure. */
+    public void testDoExecute_whenTheListenerThrowsOnARefusal_rethrowsIt() {
         SearchSourceBuilder builder = new SearchSourceBuilder().postFilter(QueryBuilders.matchAllQuery());
         doThrow(new IllegalStateException("listener failed")).when(listener).onFailure(any());
 

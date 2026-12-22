@@ -240,13 +240,13 @@ public class SearchRelevanceIndicesManagerCallerSearchTests extends OpenSearchTe
         verify(client, never()).search(any(SearchRequest.class), any());
     }
 
-    /** A listener that throws on the response is not called a second time with a failure. */
-    public void testTheListenerIsCalledOnceWhenItThrows() {
+    /** An exception the listener throws on the response is rethrown, and is not reported to the listener as a failure. */
+    public void testAListenerExceptionIsRethrownAndNotReportedAsAFailure() {
         answerSearch(client, mock(SearchResponse.class), null);
         ActionListener<SearchResponse> listener = listener();
         doThrow(new IllegalStateException("listener failed")).when(listener).onResponse(any());
 
-        indicesManager.searchAsCaller(new SearchSourceBuilder(), QUERY_SET, listener);
+        expectThrows(IllegalStateException.class, () -> indicesManager.searchAsCaller(new SearchSourceBuilder(), QUERY_SET, listener));
 
         verify(listener).onResponse(any());
         verify(listener, never()).onFailure(any());

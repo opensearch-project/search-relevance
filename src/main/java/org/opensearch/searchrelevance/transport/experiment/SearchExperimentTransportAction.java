@@ -7,8 +7,6 @@
  */
 package org.opensearch.searchrelevance.transport.experiment;
 
-import java.util.concurrent.atomic.AtomicBoolean;
-
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.opensearch.action.search.SearchRequest;
@@ -17,9 +15,7 @@ import org.opensearch.action.support.ActionFilters;
 import org.opensearch.action.support.HandledTransportAction;
 import org.opensearch.common.inject.Inject;
 import org.opensearch.core.action.ActionListener;
-import org.opensearch.core.rest.RestStatus;
 import org.opensearch.searchrelevance.dao.ExperimentDao;
-import org.opensearch.searchrelevance.exception.SearchRelevanceException;
 import org.opensearch.searchrelevance.indices.SearchFailureStatus;
 import org.opensearch.tasks.Task;
 import org.opensearch.transport.TransportService;
@@ -40,18 +36,11 @@ public class SearchExperimentTransportAction extends HandledTransportAction<Sear
 
     @Override
     protected void doExecute(Task task, SearchRequest request, ActionListener<SearchResponse> listener) {
-        AtomicBoolean notified = new AtomicBoolean();
-        ActionListener<SearchResponse> once = ActionListener.notifyOnce(ActionListener.runBefore(listener, () -> notified.set(true)));
-        try {
-            experimentDao.searchExperiment(request.source(), once);
-        } catch (RuntimeException e) {
-            if (notified.get()) {
-                // The listener already has the result, so this is the listener's own failure and not a search failure.
-                throw e;
-            }
-            RestStatus status = SearchFailureStatus.CHECKED_CALLER_SEARCH.of(e);
-            LOGGER.log(SearchFailureStatus.logLevel(status), "Failed to process search experiment request", e);
-            once.onFailure(new SearchRelevanceException("Failed to search Experiment", e, status));
-        }
+        SearchFailureStatus.CHECKED_CALLER_SEARCH.runSearch(
+            listener,
+            LOGGER,
+            "Experiment",
+            once -> experimentDao.searchExperiment(request.source(), once)
+        );
     }
 }

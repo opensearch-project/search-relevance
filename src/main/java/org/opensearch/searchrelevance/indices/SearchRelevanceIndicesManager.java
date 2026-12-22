@@ -54,6 +54,7 @@ import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.search.internal.InternalSearchResponse;
 import org.opensearch.searchrelevance.exception.SearchRelevanceException;
 import org.opensearch.searchrelevance.utils.ExperimentSearchCheck;
+import org.opensearch.searchrelevance.utils.NotifyOnce;
 import org.opensearch.transport.client.Client;
 
 import lombok.Builder;
@@ -707,29 +708,24 @@ public class SearchRelevanceIndicesManager {
         final Client searchClient,
         final SearchFailureStatus failureStatus
     ) {
-        ActionListener<SearchResponse> once = ActionListener.notifyOnce(listener);
         String indexName = index.getIndexName();
         SearchRequest searchRequest = new SearchRequest(indexName).source(source);
-        try {
-            searchClient.search(searchRequest, new ActionListener<SearchResponse>() {
-                @Override
-                public void onResponse(SearchResponse response) {
-                    log.debug("Listed documents of index [{}]", indexName);
-                    once.onResponse(response);
-                }
+        NotifyOnce.run(listener, once -> searchClient.search(searchRequest, new ActionListener<SearchResponse>() {
+            @Override
+            public void onResponse(SearchResponse response) {
+                log.debug("Listed documents of index [{}]", indexName);
+                once.onResponse(response);
+            }
 
-                @Override
-                public void onFailure(Exception e) {
-                    if (isMissingIndex(e, indexName)) {
-                        once.onResponse(emptySearchResponse());
-                    } else {
-                        once.onFailure(listFailure(indexName, e, failureStatus));
-                    }
+            @Override
+            public void onFailure(Exception e) {
+                if (isMissingIndex(e, indexName)) {
+                    once.onResponse(emptySearchResponse());
+                } else {
+                    once.onFailure(listFailure(indexName, e, failureStatus));
                 }
-            });
-        } catch (Exception e) {
-            once.onFailure(listFailure(indexName, e, failureStatus));
-        }
+            }
+        }), e -> listFailure(indexName, e, failureStatus));
     }
 
     private static SearchRelevanceException listFailure(String indexName, Exception e, SearchFailureStatus failureStatus) {
