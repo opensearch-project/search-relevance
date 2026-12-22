@@ -35,6 +35,7 @@ import org.opensearch.searchrelevance.model.Experiment;
 import org.opensearch.searchrelevance.model.ExperimentType;
 import org.opensearch.searchrelevance.stats.events.EventStatName;
 import org.opensearch.searchrelevance.stats.events.EventStatsManager;
+import org.opensearch.searchrelevance.utils.ExperimentSearchCheck;
 
 public class ExperimentDao {
     private static final Logger LOGGER = LogManager.getLogger(ExperimentDao.class);
@@ -194,22 +195,25 @@ public class ExperimentDao {
     }
 
     /**
-     * Searches experiments with a caller's source that passed {@code ExperimentSearchCheck}. Errors in the caller's
-     * search keep their status; other failures are server faults.
+     * Searches experiments with a caller's source. The experiment index is a system index, so the search runs with the
+     * plugin's permissions: a source with a part outside {@link ExperimentSearchCheck} fails with 400, and the search
+     * runs with a copy of only the accepted parts. Errors in the caller's search keep their status; other failures are
+     * server faults.
      *
-     * @param sourceBuilder the checked source; a missing query matches all experiments
+     * @param sourceBuilder the caller's source; null or a missing query matches all experiments
      * @param listener receives the response or the failure
      */
-    public void searchExperimentWithCheckedSource(SearchSourceBuilder sourceBuilder, ActionListener<SearchResponse> listener) {
-        if (sourceBuilder.query() == null) {
-            sourceBuilder.query(QueryBuilders.matchAllQuery());
+    public void searchExperiment(SearchSourceBuilder sourceBuilder, ActionListener<SearchResponse> listener) {
+        Optional<ExperimentSearchCheck.Refusal> refusal = ExperimentSearchCheck.refusal(sourceBuilder);
+        if (refusal.isPresent()) {
+            listener.onFailure(new SearchRelevanceException(refusal.get().message(), RestStatus.BAD_REQUEST));
+            return;
         }
-        searchRelevanceIndicesManager.listDocsBySearchRequest(
-            sourceBuilder,
-            EXPERIMENT,
-            SearchFailureStatus.CHECKED_CALLER_SEARCH,
-            listener
-        );
+        SearchSourceBuilder accepted = ExperimentSearchCheck.acceptedParts(sourceBuilder);
+        if (accepted.query() == null) {
+            accepted.query(QueryBuilders.matchAllQuery());
+        }
+        searchRelevanceIndicesManager.listDocsBySearchRequest(accepted, EXPERIMENT, SearchFailureStatus.CHECKED_CALLER_SEARCH, listener);
     }
 
     private void recordStats(Experiment experiment) {

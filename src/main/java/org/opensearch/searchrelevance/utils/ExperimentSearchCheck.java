@@ -73,17 +73,69 @@ public final class ExperimentSearchCheck {
     static final Set<String> ACCEPTED_FIELDS = Set.of("query", "from", "size", "sort", "_source", "track_total_hits", "timeout");
 
     /** The accepted fields as a sorted, comma-separated list, for messages. */
-    public static final String ACCEPTED_FIELDS_TEXT = String.join(", ", new TreeSet<>(ACCEPTED_FIELDS));
+    static final String ACCEPTED_FIELDS_TEXT = String.join(", ", new TreeSet<>(ACCEPTED_FIELDS));
 
     private ExperimentSearchCheck() {}
+
+    /**
+     * A part of a search source that the experiment search refuses.
+     *
+     * @param part names the refused part
+     */
+    public record Refusal(String part) {
+        /** @return the message for the caller, which names the refused part and the accepted parts */
+        public String message() {
+            return "The experiment search does not support " + part + "; use only " + ACCEPTED_FIELDS_TEXT;
+        }
+    }
 
     /**
      * Checks a search source against the allowlist.
      *
      * @param source the caller's search source; null is accepted
+     * @return the first refused part, or empty when the whole source is accepted
+     */
+    public static Optional<Refusal> refusal(SearchSourceBuilder source) {
+        return refusedPart(source).map(Refusal::new);
+    }
+
+    /**
+     * Copies the accepted parts of a search source into a new source. A part that is not on the allowlist is not
+     * copied, also when {@code toXContent} does not write it and the check therefore cannot see it.
+     *
+     * @param source the caller's search source; null gives an empty source
+     * @return a new source with only the query, from, size, sorts, _source, track_total_hits and timeout of the source
+     */
+    public static SearchSourceBuilder acceptedParts(SearchSourceBuilder source) {
+        SearchSourceBuilder copy = new SearchSourceBuilder();
+        if (source == null) {
+            return copy;
+        }
+        copy.query(source.query());
+        if (source.from() >= 0) {
+            copy.from(source.from());
+        }
+        if (source.size() >= 0) {
+            copy.size(source.size());
+        }
+        if (source.sorts() != null) {
+            source.sorts().forEach(copy::sort);
+        }
+        copy.fetchSource(source.fetchSource());
+        if (source.trackTotalHitsUpTo() != null) {
+            copy.trackTotalHitsUpTo(source.trackTotalHitsUpTo());
+        }
+        copy.timeout(source.timeout());
+        return copy;
+    }
+
+    /**
+     * Names the first refused part of a search source.
+     *
+     * @param source the caller's search source; null is accepted
      * @return the name of the first refused part, or empty when the whole source is accepted
      */
-    public static Optional<String> refusedPart(SearchSourceBuilder source) {
+    static Optional<String> refusedPart(SearchSourceBuilder source) {
         if (source == null) {
             return Optional.empty();
         }
@@ -102,8 +154,9 @@ public final class ExperimentSearchCheck {
     }
 
     /**
-     * Names the first top-level field outside the allowlist. The source is read back from its own XContent, which
-     * writes every part that is set, so a field added to the source later is refused until it is reviewed here.
+     * Names the first top-level field outside the allowlist. The source is read back from its own XContent, so a field
+     * added to the source later is refused until it is reviewed here. A part that the XContent does not write is not
+     * refused here, and {@link #acceptedParts} does not copy it.
      */
     private static Optional<String> refusedField(SearchSourceBuilder source) {
         Map<String, Object> fields;

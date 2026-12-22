@@ -57,7 +57,11 @@ public class ExperimentSearchCheckTests extends OpenSearchTestCase {
 
     /** The shapes the docs and the test scripts use are accepted, with every accepted source field set. */
     public void testTheDocumentedSearchesAreAccepted() {
-        SearchSourceBuilder source = new SearchSourceBuilder().query(
+        assertTrue(refusedPart(documentedSource()).isEmpty());
+    }
+
+    private static SearchSourceBuilder documentedSource() {
+        return new SearchSourceBuilder().query(
             QueryBuilders.boolQuery()
                 .must(QueryBuilders.termQuery("type", "HYBRID_OPTIMIZER"))
                 .must(QueryBuilders.termQuery("status", "COMPLETED"))
@@ -69,7 +73,6 @@ public class ExperimentSearchCheckTests extends OpenSearchTestCase {
             .fetchSource(null, new String[] { "results" })
             .trackTotalHitsUpTo(1000)
             .timeout(TimeValue.timeValueSeconds(5));
-        assertTrue(refusedPart(source).isEmpty());
     }
 
     /** Each accepted query type is accepted, alone and inside bool, constant_score and dis_max. */
@@ -139,9 +142,8 @@ public class ExperimentSearchCheckTests extends OpenSearchTestCase {
         assertTrue(refusedPart(query(subclass)).isPresent());
     }
 
-    /** Every source field outside the list is refused. */
-    public void testOtherSourceFieldsAreRefused() {
-        SearchSourceBuilder[] refused = {
+    private static SearchSourceBuilder[] sourcesWithOtherFields() {
+        return new SearchSourceBuilder[] {
             new SearchSourceBuilder().postFilter(QueryBuilders.matchAllQuery()),
             new SearchSourceBuilder().aggregation(AggregationBuilders.terms("t").field("f")),
             new SearchSourceBuilder().addRescorer(new QueryRescorerBuilder(QueryBuilders.matchAllQuery())),
@@ -158,9 +160,40 @@ public class ExperimentSearchCheckTests extends OpenSearchTestCase {
             new SearchSourceBuilder().searchAfter(new Object[] { 1 }),
             new SearchSourceBuilder().terminateAfter(5),
             new SearchSourceBuilder().profile(true) };
-        for (SearchSourceBuilder source : refused) {
+    }
+
+    /** Every source field outside the list is refused. */
+    public void testOtherSourceFieldsAreRefused() {
+        for (SearchSourceBuilder source : sourcesWithOtherFields()) {
             assertTrue(source.toString(), refusedPart(source).isPresent());
         }
+    }
+
+    /** The copy carries every accepted part, and the accepted parts are the accepted fields. */
+    public void testTheCopyCarriesEveryAcceptedPart() throws java.io.IOException {
+        SearchSourceBuilder copy = ExperimentSearchCheck.acceptedParts(documentedSource());
+        assertEquals(documentedSource().toString(), copy.toString());
+        assertEquals(
+            ExperimentSearchCheck.ACCEPTED_FIELDS,
+            org.opensearch.common.xcontent.XContentHelper.convertToMap(
+                org.opensearch.core.common.bytes.BytesReference.bytes(
+                    copy.toXContent(
+                        org.opensearch.common.xcontent.XContentFactory.jsonBuilder(),
+                        org.opensearch.core.xcontent.ToXContent.EMPTY_PARAMS
+                    )
+                ),
+                false,
+                org.opensearch.core.xcontent.MediaTypeRegistry.JSON
+            ).v2().keySet()
+        );
+    }
+
+    /** The copy carries no other part, whether or not the check refuses it. */
+    public void testTheCopyCarriesNoOtherPart() {
+        for (SearchSourceBuilder source : sourcesWithOtherFields()) {
+            assertEquals(source.toString(), "{}", ExperimentSearchCheck.acceptedParts(source).toString());
+        }
+        assertEquals("{}", ExperimentSearchCheck.acceptedParts(null).toString());
     }
 
     /** An inline search pipeline is refused. */
