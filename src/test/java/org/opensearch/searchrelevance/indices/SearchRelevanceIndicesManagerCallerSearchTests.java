@@ -24,6 +24,7 @@ import java.util.Map;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.mockito.ArgumentCaptor;
+import org.mockito.Mockito;
 import org.opensearch.OpenSearchSecurityException;
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.search.SearchRequest;
@@ -65,7 +66,7 @@ public class SearchRelevanceIndicesManagerCallerSearchTests extends OpenSearchTe
         when(clusterState.metadata()).thenReturn(metadata);
         client = mock(Client.class);
         // The plugin's own searches first create the index, so the plugin client needs deep stubs.
-        pluginClient = mock(Client.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
+        pluginClient = mock(Client.class, Mockito.RETURNS_DEEP_STUBS);
         indicesManager = new SearchRelevanceIndicesManager(clusterService, client, pluginClient);
     }
 

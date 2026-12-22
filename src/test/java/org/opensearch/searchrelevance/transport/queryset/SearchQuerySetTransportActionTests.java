@@ -13,6 +13,8 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
 import org.junit.Before;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
@@ -25,6 +27,7 @@ import org.opensearch.core.rest.RestStatus;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.searchrelevance.dao.QuerySetDao;
 import org.opensearch.searchrelevance.exception.SearchRelevanceException;
+import org.opensearch.test.MockLogAppender;
 import org.opensearch.test.OpenSearchTestCase;
 import org.opensearch.transport.TransportService;
 
@@ -119,16 +122,12 @@ public class SearchQuerySetTransportActionTests extends OpenSearchTestCase {
     /** A thrown client error is logged at DEBUG, and a thrown server fault at WARN. */
     public void testDoExecute_logsAThrownFailureAtTheLevelOfItsStatus() throws Exception {
         String loggerName = SearchQuerySetTransportAction.class.getName();
-        try (
-            org.opensearch.test.MockLogAppender appender = org.opensearch.test.MockLogAppender.createForLoggers(
-                org.apache.logging.log4j.LogManager.getLogger(SearchQuerySetTransportAction.class)
-            )
-        ) {
+        try (MockLogAppender appender = MockLogAppender.createForLoggers(LogManager.getLogger(SearchQuerySetTransportAction.class))) {
             appender.addExpectation(
-                new org.opensearch.test.MockLogAppender.SeenEventExpectation(
+                new MockLogAppender.SeenEventExpectation(
                     "server fault",
                     loggerName,
-                    org.apache.logging.log4j.Level.WARN,
+                    Level.WARN,
                     "Failed to process search QuerySet request"
                 )
             );
@@ -136,26 +135,10 @@ public class SearchQuerySetTransportActionTests extends OpenSearchTestCase {
             transportAction.doExecute(null, new SearchRequest().source(new SearchSourceBuilder()), listener);
             appender.assertAllExpectationsMatched();
         }
-        try (
-            org.opensearch.test.MockLogAppender appender = org.opensearch.test.MockLogAppender.createForLoggers(
-                org.apache.logging.log4j.LogManager.getLogger(SearchQuerySetTransportAction.class)
-            )
-        ) {
+        try (MockLogAppender appender = MockLogAppender.createForLoggers(LogManager.getLogger(SearchQuerySetTransportAction.class))) {
+            appender.addExpectation(new MockLogAppender.UnseenEventExpectation("client error", loggerName, Level.WARN, "*"));
             appender.addExpectation(
-                new org.opensearch.test.MockLogAppender.UnseenEventExpectation(
-                    "client error",
-                    loggerName,
-                    org.apache.logging.log4j.Level.WARN,
-                    "*"
-                )
-            );
-            appender.addExpectation(
-                new org.opensearch.test.MockLogAppender.UnseenEventExpectation(
-                    "client error at error level",
-                    loggerName,
-                    org.apache.logging.log4j.Level.ERROR,
-                    "*"
-                )
+                new MockLogAppender.UnseenEventExpectation("client error at error level", loggerName, Level.ERROR, "*")
             );
             doThrow(new SearchRelevanceException("bad", RestStatus.BAD_REQUEST)).when(querySetDao).searchQuerySetAsCaller(any(), any());
             transportAction.doExecute(null, new SearchRequest().source(new SearchSourceBuilder()), listener);

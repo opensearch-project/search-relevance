@@ -10,13 +10,15 @@ package org.opensearch.searchrelevance.dao;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.opensearch.searchrelevance.indices.SearchRelevanceIndices.JUDGMENT;
 import static org.opensearch.searchrelevance.indices.SearchRelevanceIndices.QUERY_SET;
 import static org.opensearch.searchrelevance.indices.SearchRelevanceIndices.SEARCH_CONFIGURATION;
 
+import org.junit.Before;
+import org.mockito.Mock;
+import org.mockito.MockitoAnnotations;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.search.builder.SearchSourceBuilder;
@@ -26,10 +28,16 @@ import org.opensearch.test.OpenSearchTestCase;
 /** Tests that each caller search DAO method searches its own index with the caller's permissions. */
 public class CallerSearchDaoTests extends OpenSearchTestCase {
 
-    private final SearchRelevanceIndicesManager manager = mock(SearchRelevanceIndicesManager.class);
+    @Mock
+    private SearchRelevanceIndicesManager manager;
+    @Mock
+    private ActionListener<SearchResponse> listener;
     private final SearchSourceBuilder source = new SearchSourceBuilder();
-    @SuppressWarnings("unchecked")
-    private final ActionListener<SearchResponse> listener = mock(ActionListener.class);
+
+    @Before
+    public void setup() {
+        MockitoAnnotations.openMocks(this);
+    }
 
     /** The query set search uses the caller search on the query set index. */
     public void testTheQuerySetSearchRunsAsTheCaller() {

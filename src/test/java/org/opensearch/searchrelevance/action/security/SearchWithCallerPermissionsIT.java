@@ -9,8 +9,11 @@ package org.opensearch.searchrelevance.action.security;
 
 import static org.opensearch.searchrelevance.common.PluginConstants.EXPERIMENTS_URI;
 import static org.opensearch.searchrelevance.common.PluginConstants.JUDGMENTS_URL;
+import static org.opensearch.searchrelevance.common.PluginConstants.JUDGMENT_INDEX;
 import static org.opensearch.searchrelevance.common.PluginConstants.QUERYSETS_URL;
+import static org.opensearch.searchrelevance.common.PluginConstants.QUERY_SET_INDEX;
 import static org.opensearch.searchrelevance.common.PluginConstants.SEARCH_CONFIGURATIONS_URL;
+import static org.opensearch.searchrelevance.common.PluginConstants.SEARCH_CONFIGURATION_INDEX;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -24,7 +27,6 @@ import org.apache.hc.client5.http.impl.nio.PoolingAsyncClientConnectionManagerBu
 import org.apache.hc.client5.http.ssl.ClientTlsStrategyBuilder;
 import org.apache.hc.client5.http.ssl.NoopHostnameVerifier;
 import org.apache.hc.core5.http.HttpHost;
-import org.apache.hc.core5.http.io.entity.EntityUtils;
 import org.apache.hc.core5.ssl.SSLContextBuilder;
 import org.opensearch.client.Request;
 import org.opensearch.client.Response;
@@ -80,8 +82,17 @@ public class SearchWithCallerPermissionsIT extends BaseSearchRelevanceIT {
         ClassLoader classLoader = getClass().getClassLoader();
         admin("PUT", JUDGMENTS_URL, Files.readString(Path.of(classLoader.getResource("judgment/ImportJudgments.json").toURI())), false);
         admin("POST", "search-relevance-*/_refresh", null, false);
-        // The three search APIs need only indices:data/read/search on the plugin's indices.
-        role(READER, "[{\"index_patterns\":[\"search-relevance-*\"],\"allowed_actions\":[\"indices:data/read/search\"]}]");
+        // The three search APIs need only indices:data/read/search on their three indices.
+        role(
+            READER,
+            "[{\"index_patterns\":[\""
+                + QUERY_SET_INDEX
+                + "\",\""
+                + JUDGMENT_INDEX
+                + "\",\""
+                + SEARCH_CONFIGURATION_INDEX
+                + "\"],\"allowed_actions\":[\"indices:data/read/search\"]}]"
+        );
         role(NO_INDEX_READ, "[]");
         role(
             LOOKUP_READER,
@@ -170,26 +181,37 @@ public class SearchWithCallerPermissionsIT extends BaseSearchRelevanceIT {
     }
 
     /** The experiment search runs on a system index as the plugin, so it refuses every part of a search it does not need. */
+    @SuppressWarnings("unchecked")
     public void testTheExperimentSearchRefusesPartsOutsideTheAllowlist() throws Exception {
         prepare();
-        List<String> refused = List.of(
+        String fields = "; use only these source fields: _source, from, query, size, sort, timeout, track_total_hits";
+        String queryTypes = "; use only these query types: bool, constant_score, dis_max, exists, ids, match, match_all, "
+            + "match_none, match_phrase, match_phrase_prefix, multi_match, prefix, query_string, range, simple_query_string, "
+            + "term, terms without a lookup, wildcard";
+        Map<String, String> refused = Map.of(
             TERMS_LOOKUP,
+            "terms query with a lookup" + queryTypes,
             "{\"post_filter\":{\"match_all\":{}}}",
+            "source field [post_filter]" + fields,
             "{\"aggs\":{\"f\":{\"filter\":{\"match_all\":{}}}}}",
+            "source field [aggregations]" + fields,
             "{\"query\":{\"match_all\":{}},\"search_pipeline\":{\"request_processors\":[{\"filter_query\":"
                 + "{\"query\":{\"match_all\":{}}}}]}}",
-            "{\"query\":{\"template\":{\"match_all\":{}}}}"
+            "source field [search_pipeline]" + fields,
+            "{\"query\":{\"template\":{\"match_all\":{}}}}",
+            "query [template]" + queryTypes,
+            "{\"query\":{\"nested\":{\"path\":\"p\",\"query\":{\"match_all\":{}}}}}",
+            "query [nested]" + queryTypes
         );
-        for (String body : refused) {
-            ResponseException e = expectThrows(ResponseException.class, () -> as(READER, "POST", EXPERIMENTS_URI + "/_search", body));
-            assertEquals(body, 400, e.getResponse().getStatusLine().getStatusCode());
+        for (Map.Entry<String, String> entry : refused.entrySet()) {
+            ResponseException e = expectThrows(
+                ResponseException.class,
+                () -> as(READER, "POST", EXPERIMENTS_URI + "/_search", entry.getKey())
+            );
+            assertEquals(entry.getKey(), 400, e.getResponse().getStatusLine().getStatusCode());
+            Map<String, Object> error = (Map<String, Object>) entityAsMap(e.getResponse()).get("error");
+            assertEquals(entry.getKey(), "The experiment search does not support " + entry.getValue(), error.get("reason"));
         }
-        ResponseException nested = expectThrows(
-            ResponseException.class,
-            () -> as(READER, "POST", EXPERIMENTS_URI + "/_search", "{\"query\":{\"nested\":{\"path\":\"p\",\"query\":{\"match_all\":{}}}}}")
-        );
-        String message = EntityUtils.toString(nested.getResponse().getEntity());
-        assertTrue(message, message.contains("does not support query [nested]; use only these query types: bool, constant_score"));
         Response plain = as(
             READER,
             "POST",
