@@ -80,7 +80,8 @@ public class SearchWithCallerPermissionsIT extends BaseSearchRelevanceIT {
         ClassLoader classLoader = getClass().getClassLoader();
         admin("PUT", JUDGMENTS_URL, Files.readString(Path.of(classLoader.getResource("judgment/ImportJudgments.json").toURI())), false);
         admin("POST", "search-relevance-*/_refresh", null, false);
-        role(READER, "[{\"index_patterns\":[\"search-relevance-*\"],\"allowed_actions\":[\"indices:data/read/*\"]}]");
+        // The three search APIs need only indices:data/read/search on the plugin's indices.
+        role(READER, "[{\"index_patterns\":[\"search-relevance-*\"],\"allowed_actions\":[\"indices:data/read/search\"]}]");
         role(NO_INDEX_READ, "[]");
         role(
             LOOKUP_READER,
