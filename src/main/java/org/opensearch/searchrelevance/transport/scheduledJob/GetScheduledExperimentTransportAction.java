@@ -19,6 +19,7 @@ import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.searchrelevance.dao.ScheduledJobsDao;
 import org.opensearch.searchrelevance.exception.SearchRelevanceException;
+import org.opensearch.searchrelevance.indices.SearchFailureStatus;
 import org.opensearch.searchrelevance.transport.OpenSearchDocRequest;
 import org.opensearch.tasks.Task;
 import org.opensearch.transport.TransportService;
@@ -43,14 +44,18 @@ public class GetScheduledExperimentTransportAction extends HandledTransportActio
 
     @Override
     protected void doExecute(Task task, OpenSearchDocRequest request, ActionListener<SearchResponse> listener) {
+        if (request.getId() == null) {
+            // The list request's source runs on a system index, so it goes through the checked search.
+            SearchFailureStatus.CHECKED_CALLER_SEARCH.runSearch(
+                listener,
+                LOGGER,
+                "ScheduledJob",
+                once -> scheduledJobsDao.listScheduledJob(request.getSearchSourceBuilder(), once)
+            );
+            return;
+        }
         try {
-            if (request.getId() != null) {
-                // Handle single scheduled job request
-                scheduledJobsDao.getScheduledJob(request.getId(), listener);
-            } else {
-                // Handle list request
-                scheduledJobsDao.listScheduledJob(request.getSearchSourceBuilder(), listener);
-            }
+            scheduledJobsDao.getScheduledJob(request.getId(), listener);
         } catch (Exception e) {
             listener.onFailure(new SearchRelevanceException("Failed to get/list ScheduledJob", e, RestStatus.INTERNAL_SERVER_ERROR));
         }

@@ -20,7 +20,6 @@ import org.opensearch.common.xcontent.XContentFactory;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.ToXContent;
-import org.opensearch.index.query.QueryBuilders;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.searchrelevance.exception.SearchRelevanceException;
 import org.opensearch.searchrelevance.indices.SearchRelevanceIndicesManager;
@@ -108,21 +107,12 @@ public class ScheduledJobsDao {
     }
 
     /**
-     * List scheduled jobs by source builder
-     * @param sourceBuilder - source builder to be searched
-     * @param listener - action listener for async operation
+     * Lists scheduled jobs with a caller's source; see {@link SearchRelevanceIndicesManager#searchSystemIndexForCaller}.
+     *
+     * @param sourceBuilder the caller's source; null or a missing query matches all scheduled jobs
+     * @param listener receives the response or the failure
      */
-    public SearchResponse listScheduledJob(SearchSourceBuilder sourceBuilder, ActionListener<SearchResponse> listener) {
-        // Apply default values if not set
-        if (sourceBuilder == null) {
-            sourceBuilder = new SearchSourceBuilder();
-        }
-
-        // Ensure we have a query
-        if (sourceBuilder.query() == null) {
-            sourceBuilder.query(QueryBuilders.matchAllQuery());
-        }
-
-        return searchRelevanceIndicesManager.listDocsBySearchRequest(sourceBuilder, SCHEDULED_JOBS, listener);
+    public void listScheduledJob(SearchSourceBuilder sourceBuilder, ActionListener<SearchResponse> listener) {
+        searchRelevanceIndicesManager.searchSystemIndexForCaller(sourceBuilder, SCHEDULED_JOBS, "The scheduled experiment list", listener);
     }
 }

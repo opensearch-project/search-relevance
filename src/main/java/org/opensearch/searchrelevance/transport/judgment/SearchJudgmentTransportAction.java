@@ -15,10 +15,9 @@ import org.opensearch.action.support.ActionFilters;
 import org.opensearch.action.support.HandledTransportAction;
 import org.opensearch.common.inject.Inject;
 import org.opensearch.core.action.ActionListener;
-import org.opensearch.core.rest.RestStatus;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.searchrelevance.dao.JudgmentDao;
-import org.opensearch.searchrelevance.exception.SearchRelevanceException;
+import org.opensearch.searchrelevance.indices.SearchFailureStatus;
 import org.opensearch.tasks.Task;
 import org.opensearch.transport.TransportService;
 
@@ -38,12 +37,11 @@ public class SearchJudgmentTransportAction extends HandledTransportAction<Search
 
     @Override
     protected void doExecute(Task task, SearchRequest request, ActionListener<SearchResponse> listener) {
-        try {
-            SearchSourceBuilder sourceBuilder = request.source() == null ? new SearchSourceBuilder() : request.source();
-            judgmentDao.listJudgment(sourceBuilder, listener);
-        } catch (Exception e) {
-            LOGGER.error("Failed to process search Judgement request", e);
-            listener.onFailure(new SearchRelevanceException("Failed to search Judgment", e, RestStatus.INTERNAL_SERVER_ERROR));
-        }
+        SearchFailureStatus.CALLER.runSearch(
+            listener,
+            LOGGER,
+            "Judgment",
+            once -> judgmentDao.searchJudgmentAsCaller(request.source() == null ? new SearchSourceBuilder() : request.source(), once)
+        );
     }
 }

@@ -174,22 +174,24 @@ public class ExperimentDao {
     }
 
     /**
-     * List experiment by source builder
-     * @param sourceBuilder - source builder to be searched
-     * @param listener - action listener for async operation
+     * Searches experiments with a caller's source; see {@link SearchRelevanceIndicesManager#searchSystemIndexForCaller}.
+     *
+     * @param sourceBuilder the caller's source; null or a missing query matches all experiments
+     * @param listener receives the response or the failure
      */
-    public SearchResponse listExperiment(SearchSourceBuilder sourceBuilder, ActionListener<SearchResponse> listener) {
-        // Apply default values if not set
-        if (sourceBuilder == null) {
-            sourceBuilder = new SearchSourceBuilder();
-        }
+    public void searchExperiment(SearchSourceBuilder sourceBuilder, ActionListener<SearchResponse> listener) {
+        searchRelevanceIndicesManager.searchSystemIndexForCaller(sourceBuilder, EXPERIMENT, "The experiment search", listener);
+    }
 
-        // Ensure we have a query
-        if (sourceBuilder.query() == null) {
-            sourceBuilder.query(QueryBuilders.matchAllQuery());
-        }
-
-        return searchRelevanceIndicesManager.listDocsBySearchRequest(sourceBuilder, EXPERIMENT, listener);
+    /**
+     * Lists experiments with the source of a list request; see
+     * {@link SearchRelevanceIndicesManager#searchSystemIndexForCaller}.
+     *
+     * @param sourceBuilder the list request's source; null or a missing query matches all experiments
+     * @param listener receives the response or the failure
+     */
+    public void listExperiments(SearchSourceBuilder sourceBuilder, ActionListener<SearchResponse> listener) {
+        searchRelevanceIndicesManager.searchSystemIndexForCaller(sourceBuilder, EXPERIMENT, "The experiment list", listener);
     }
 
     private void recordStats(Experiment experiment) {
