@@ -232,7 +232,7 @@ public class SearchRelevancePlugin extends Plugin
         this.pluginClient = new PluginClient(client);
         this.clusterService = clusterService;
         this.scriptService = scriptService;
-        this.searchRelevanceIndicesManager = new SearchRelevanceIndicesManager(clusterService, pluginClient);
+        this.searchRelevanceIndicesManager = new SearchRelevanceIndicesManager(clusterService, client, pluginClient);
         this.experimentDao = new ExperimentDao(searchRelevanceIndicesManager);
         this.experimentVariantDao = new ExperimentVariantDao(searchRelevanceIndicesManager);
         this.querySetDao = new QuerySetDao(searchRelevanceIndicesManager);
@@ -251,7 +251,7 @@ public class SearchRelevancePlugin extends Plugin
             experimentVariantDao,
             threadPool
         );
-        this.metricsHelper = new MetricsHelper(clusterService, client, evaluationResultDao, experimentVariantDao);
+        this.metricsHelper = new MetricsHelper(client);
         this.settingsAccessor = new SearchRelevanceSettingsAccessor(clusterService, environment.settings());
         ClusterUtil.instance().initialize(clusterService);
         this.clusterUtil = ClusterUtil.instance();

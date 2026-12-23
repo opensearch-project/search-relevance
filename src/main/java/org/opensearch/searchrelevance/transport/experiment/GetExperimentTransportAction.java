@@ -18,6 +18,7 @@ import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.searchrelevance.dao.ExperimentDao;
 import org.opensearch.searchrelevance.exception.SearchRelevanceException;
+import org.opensearch.searchrelevance.indices.SearchFailureStatus;
 import org.opensearch.searchrelevance.transport.OpenSearchDocRequest;
 import org.opensearch.tasks.Task;
 import org.opensearch.transport.TransportService;
@@ -41,14 +42,18 @@ public class GetExperimentTransportAction extends HandledTransportAction<OpenSea
 
     @Override
     protected void doExecute(Task task, OpenSearchDocRequest request, ActionListener<SearchResponse> listener) {
+        if (request.getId() == null) {
+            // The list request's source runs on a system index, so it goes through the checked search.
+            SearchFailureStatus.CHECKED_CALLER_SEARCH.runSearch(
+                listener,
+                LOGGER,
+                "Experiment",
+                once -> experimentDao.listExperiments(request.getSearchSourceBuilder(), once)
+            );
+            return;
+        }
         try {
-            if (request.getId() != null) {
-                // Handle single experiment request
-                experimentDao.getExperiment(request.getId(), listener);
-            } else {
-                // Handle list request
-                experimentDao.listExperiment(request.getSearchSourceBuilder(), listener);
-            }
+            experimentDao.getExperiment(request.getId(), listener);
         } catch (Exception e) {
             listener.onFailure(new SearchRelevanceException("Failed to get/list Experiment", e, RestStatus.INTERNAL_SERVER_ERROR));
         }

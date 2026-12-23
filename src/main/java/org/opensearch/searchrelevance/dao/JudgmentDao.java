@@ -147,6 +147,16 @@ public class JudgmentDao {
     }
 
     /**
+     * Searches judgments with the caller's own permissions, for the search API.
+     *
+     * @param sourceBuilder the caller's search; null or a missing query matches all documents
+     * @param listener receives the response
+     */
+    public void searchJudgmentAsCaller(SearchSourceBuilder sourceBuilder, ActionListener<SearchResponse> listener) {
+        searchRelevanceIndicesManager.searchAsCaller(sourceBuilder, JUDGMENT, listener);
+    }
+
+    /**
      * List judgment by source builder
      * @param sourceBuilder - source builder to be searched
      * @param listener - action listener for async operation

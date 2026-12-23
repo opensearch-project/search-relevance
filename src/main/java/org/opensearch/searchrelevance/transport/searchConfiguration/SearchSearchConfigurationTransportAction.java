@@ -15,10 +15,9 @@ import org.opensearch.action.support.ActionFilters;
 import org.opensearch.action.support.HandledTransportAction;
 import org.opensearch.common.inject.Inject;
 import org.opensearch.core.action.ActionListener;
-import org.opensearch.core.rest.RestStatus;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.searchrelevance.dao.SearchConfigurationDao;
-import org.opensearch.searchrelevance.exception.SearchRelevanceException;
+import org.opensearch.searchrelevance.indices.SearchFailureStatus;
 import org.opensearch.tasks.Task;
 import org.opensearch.transport.TransportService;
 
@@ -42,12 +41,14 @@ public class SearchSearchConfigurationTransportAction extends HandledTransportAc
 
     @Override
     protected void doExecute(Task task, SearchRequest request, ActionListener<SearchResponse> listener) {
-        try {
-            SearchSourceBuilder sourceBuilder = request.source() == null ? new SearchSourceBuilder() : request.source();
-            searchConfigurationDao.listSearchConfiguration(sourceBuilder, listener);
-        } catch (Exception e) {
-            LOGGER.error("Failed to process search SearchConfiguration request", e);
-            listener.onFailure(new SearchRelevanceException("Failed to search SearchConfiguration", e, RestStatus.INTERNAL_SERVER_ERROR));
-        }
+        SearchFailureStatus.CALLER.runSearch(
+            listener,
+            LOGGER,
+            "SearchConfiguration",
+            once -> searchConfigurationDao.searchSearchConfigurationAsCaller(
+                request.source() == null ? new SearchSourceBuilder() : request.source(),
+                once
+            )
+        );
     }
 }

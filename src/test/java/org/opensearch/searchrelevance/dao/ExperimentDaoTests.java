@@ -12,6 +12,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import java.util.Map;
 
@@ -19,8 +20,10 @@ import org.junit.Before;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.update.UpdateResponse;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.searchrelevance.indices.SearchRelevanceIndices;
 import org.opensearch.searchrelevance.indices.SearchRelevanceIndicesManager;
 import org.opensearch.test.OpenSearchTestCase;
@@ -29,6 +32,8 @@ public class ExperimentDaoTests extends OpenSearchTestCase {
 
     @Mock
     private SearchRelevanceIndicesManager searchRelevanceIndicesManager;
+    @Mock
+    private ActionListener<SearchResponse> searchListener;
 
     private ExperimentDao experimentDao;
 
@@ -153,5 +158,35 @@ public class ExperimentDaoTests extends OpenSearchTestCase {
         ArgumentCaptor<Exception> exceptionCaptor = ArgumentCaptor.forClass(Exception.class);
         verify(listener).onFailure(exceptionCaptor.capture());
         assertSame(expectedException, exceptionCaptor.getValue());
+    }
+
+    /** The experiment search delegates to the checked system index search of the manager. */
+    public void testSearchExperiment_delegatesToTheCheckedSystemIndexSearch() {
+        SearchSourceBuilder source = new SearchSourceBuilder();
+
+        experimentDao.searchExperiment(source, searchListener);
+
+        verify(searchRelevanceIndicesManager).searchSystemIndexForCaller(
+            source,
+            SearchRelevanceIndices.EXPERIMENT,
+            "The experiment search",
+            searchListener
+        );
+        verifyNoMoreInteractions(searchRelevanceIndicesManager);
+    }
+
+    /** The experiment list delegates to the checked system index search and names the list API. */
+    public void testListExperiments_delegatesWithTheListApiName() {
+        SearchSourceBuilder source = new SearchSourceBuilder();
+
+        experimentDao.listExperiments(source, searchListener);
+
+        verify(searchRelevanceIndicesManager).searchSystemIndexForCaller(
+            source,
+            SearchRelevanceIndices.EXPERIMENT,
+            "The experiment list",
+            searchListener
+        );
+        verifyNoMoreInteractions(searchRelevanceIndicesManager);
     }
 }
