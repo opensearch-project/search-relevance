@@ -112,6 +112,67 @@ public class EvaluationResultTests extends OpenSearchTestCase {
         assertEquals(0, ((Number) source.get(EvaluationResult.TOOK)).longValue());
     }
 
+    public void testToXContentWritesTotalHitsWhenPresent() throws IOException {
+        Map<String, Object> source = serialize(resultWithTotalHits(250L));
+
+        assertEquals(250, ((Number) source.get(EvaluationResult.TOTAL_HITS)).longValue());
+    }
+
+    public void testZeroTotalHitsIsSerialized() throws IOException {
+        // 0 marks a zero-search-result query, so it must be written, not dropped like null
+        EvaluationResult result = resultWithTotalHits(0L);
+
+        Map<String, Object> source = serialize(result);
+
+        assertEquals(0, ((Number) source.get(EvaluationResult.TOTAL_HITS)).longValue());
+        assertEquals(Long.valueOf(0L), result.totalHits());
+    }
+
+    public void testToXContentOmitsTotalHitsWhenNull() throws IOException {
+        EvaluationResult result = resultWithTotalHits(null);
+
+        assertFalse(serialize(result).containsKey(EvaluationResult.TOTAL_HITS));
+        assertNull(result.totalHits());
+    }
+
+    public void testConstructorWithoutTotalHitsDefaultsToNull() {
+        EvaluationResult result = new EvaluationResult(
+            "eval-1",
+            "2024-01-01T00:00:00.000Z",
+            "config-1",
+            "red shoes",
+            List.of(),
+            List.of("d1"),
+            List.of(),
+            "experiment-1",
+            "variant-1",
+            null,
+            null,
+            14L
+        );
+
+        assertNull(result.totalHits());
+        assertEquals(Long.valueOf(14L), result.took());
+    }
+
+    private EvaluationResult resultWithTotalHits(Long totalHits) {
+        return new EvaluationResult(
+            "eval-1",
+            "2024-01-01T00:00:00.000Z",
+            "config-1",
+            "red shoes",
+            List.of(),
+            List.of(),
+            List.of(),
+            "experiment-1",
+            "variant-1",
+            null,
+            null,
+            3L,
+            totalHits
+        );
+    }
+
     @SuppressWarnings("unchecked")
     private Map<String, Object> serialize(EvaluationResult result) throws IOException {
         XContentBuilder builder = XContentFactory.jsonBuilder();

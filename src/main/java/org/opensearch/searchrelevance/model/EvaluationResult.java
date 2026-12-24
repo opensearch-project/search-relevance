@@ -35,6 +35,12 @@ public class EvaluationResult implements ToXContentObject {
      * This is not plugin queue time, judgment scoring, or Dashboards round-trip.
      */
     public static final String TOOK = "took";
+    /**
+     * Number of documents OpenSearch matched for the query ({@code SearchResponse.getHits().getTotalHits()}),
+     * not only those returned. 0 marks a zero-search-result (ZSR) query, whose metrics are all 0
+     * because there was nothing to score, rather than because the results were judged irrelevant.
+     */
+    public static final String TOTAL_HITS = "totalHits";
 
     /**
      * Identifier of the system index
@@ -56,6 +62,43 @@ public class EvaluationResult implements ToXContentObject {
      * Null on documents written before this field existed, and on failed searches with no SearchResponse.
      */
     private final Long took;
+    /**
+     * Number of documents OpenSearch matched for the query; 0 for a zero-search-result query.
+     * Exact up to OpenSearch's default tracking limit of 10,000, a lower bound beyond it.
+     * Null on documents written before this field existed, and when the search configuration
+     * turns off hit tracking.
+     */
+    private final Long totalHits;
+
+    public EvaluationResult(
+        String id,
+        String timestamp,
+        String searchConfigurationId,
+        String searchText,
+        List<String> judgmentIds,
+        List<String> documentIds,
+        List<Map<String, Object>> metrics,
+        String experimentId,
+        String experimentVariantId,
+        String experimentVariantParameters,
+        String scheduledRunId,
+        Long took,
+        Long totalHits
+    ) {
+        this.id = id;
+        this.timestamp = timestamp;
+        this.searchConfigurationId = searchConfigurationId;
+        this.searchText = searchText;
+        this.judgmentIds = judgmentIds;
+        this.documentIds = documentIds;
+        this.metrics = metrics;
+        this.experimentId = experimentId;
+        this.experimentVariantId = experimentVariantId;
+        this.experimentVariantParameters = experimentVariantParameters;
+        this.scheduledRunId = scheduledRunId;
+        this.took = took;
+        this.totalHits = totalHits;
+    }
 
     public EvaluationResult(
         String id,
@@ -71,18 +114,21 @@ public class EvaluationResult implements ToXContentObject {
         String scheduledRunId,
         Long took
     ) {
-        this.id = id;
-        this.timestamp = timestamp;
-        this.searchConfigurationId = searchConfigurationId;
-        this.searchText = searchText;
-        this.judgmentIds = judgmentIds;
-        this.documentIds = documentIds;
-        this.metrics = metrics;
-        this.experimentId = experimentId;
-        this.experimentVariantId = experimentVariantId;
-        this.experimentVariantParameters = experimentVariantParameters;
-        this.scheduledRunId = scheduledRunId;
-        this.took = took;
+        this(
+            id,
+            timestamp,
+            searchConfigurationId,
+            searchText,
+            judgmentIds,
+            documentIds,
+            metrics,
+            experimentId,
+            experimentVariantId,
+            experimentVariantParameters,
+            scheduledRunId,
+            took,
+            null
+        );
     }
 
     public EvaluationResult(
@@ -191,6 +237,9 @@ public class EvaluationResult implements ToXContentObject {
         if (this.took != null) {
             xContentBuilder.field(TOOK, this.took);
         }
+        if (this.totalHits != null) {
+            xContentBuilder.field(TOTAL_HITS, this.totalHits);
+        }
         return xContentBuilder.endObject();
     }
 
@@ -240,5 +289,9 @@ public class EvaluationResult implements ToXContentObject {
 
     public Long took() {
         return took;
+    }
+
+    public Long totalHits() {
+        return totalHits;
     }
 }

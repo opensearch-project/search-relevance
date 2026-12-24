@@ -10,12 +10,14 @@ package org.opensearch.searchrelevance.experiment;
 import static org.opensearch.searchrelevance.common.PluginConstants.EVALUATION_RESULT_INDEX;
 import static org.opensearch.searchrelevance.common.PluginConstants.EXPERIMENTS_URI;
 import static org.opensearch.searchrelevance.common.PluginConstants.EXPERIMENT_INDEX;
+import static org.opensearch.searchrelevance.common.PluginConstants.QUERYSETS_URL;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import org.apache.hc.core5.http.HttpHeaders;
 import org.apache.hc.core5.http.message.BasicHeader;
@@ -124,6 +126,84 @@ public class PointwiseExperimentIT extends BaseExperimentIT {
         assertEquals("COMPLETED", experimentSource.get("status"));
 
         deleteIndex(INDEX_NAME_ESCI);
+    }
+
+    /**
+     * A query that matches no documents (a zero-search-result, or ZSR, query) still gets an
+     * evaluation result, linked from the experiment like any other query: every metric is 0 and
+     * totalHits is 0, which tells it apart from a query whose results all scored 0. See
+     * https://github.com/opensearch-project/search-relevance/issues/66
+     */
+    @SneakyThrows
+    public void testPointwiseEvaluationExperiment_whenQueryHasZeroResults_thenStoresZeroMetricsEvaluation() {
+        initializeIndexIfNotExist(INDEX_NAME_ESCI);
+
+        String searchConfigurationId = createSearchConfiguration(INDEX_NAME_ESCI);
+        String querySetId = createQuerySet(List.of("phone", ZERO_RESULT_QUERY));
+        String judgmentId = createJudgment();
+
+        String experimentId = createPointwiseExperiment(querySetId, searchConfigurationId, judgmentId);
+        Thread.sleep(DEFAULT_INTERVAL_MS);
+        Map<String, Object> experimentSource = pollExperimentUntilCompleted(experimentId);
+        assertEquals("COMPLETED", experimentSource.get("status"));
+
+        Map<String, String> queryTextToEvaluationId = new HashMap<>();
+        for (Map<String, Object> result : (List<Map<String, Object>>) experimentSource.get("results")) {
+            queryTextToEvaluationId.put((String) result.get("queryText"), (String) result.get("evaluationId"));
+        }
+        assertNotNull("The ZSR query must be linked to its evaluation result", queryTextToEvaluationId.get(ZERO_RESULT_QUERY));
+
+        Map<String, Object> zsrEvaluation = getEvaluationResultSource(queryTextToEvaluationId.get(ZERO_RESULT_QUERY));
+        assertEquals(ZERO_RESULT_QUERY, zsrEvaluation.get("searchText"));
+        assertEquals(0, ((Number) zsrEvaluation.get("totalHits")).intValue());
+        assertTrue(((List<?>) zsrEvaluation.get("documentIds")).isEmpty());
+        assertTookPresentAndNonNegative(zsrEvaluation);
+        List<Map<String, Object>> metrics = (List<Map<String, Object>>) zsrEvaluation.get("metrics");
+        assertFalse("A ZSR query still stores its metrics", metrics.isEmpty());
+        for (Map<String, Object> metric : metrics) {
+            assertEquals(metric.get("metric") + " should be 0", 0.0, ((Number) metric.get("value")).doubleValue(), 0.0);
+        }
+
+        Map<String, Object> phoneEvaluation = getEvaluationResultSource(queryTextToEvaluationId.get("phone"));
+        assertTrue("A query with results reports its total hits", ((Number) phoneEvaluation.get("totalHits")).intValue() > 0);
+
+        deleteIndex(INDEX_NAME_ESCI);
+    }
+
+    // Matches nothing in the ESCI test index.
+    private static final String ZERO_RESULT_QUERY = "qqzzxxyy";
+
+    @SneakyThrows
+    private String createQuerySet(List<String> queryTexts) {
+        String querySetQueries = queryTexts.stream()
+            .map(queryText -> "{\"queryText\": \"" + queryText + "\"}")
+            .collect(Collectors.joining(","));
+        String createQuerySetBody = "{\"name\": \"zsr_query_set\", \"description\": \"Query set with a zero-result query\", "
+            + "\"sampling\": \"manual\", \"querySetQueries\": ["
+            + querySetQueries
+            + "]}";
+        Response response = makeRequest(
+            client(),
+            RestRequest.Method.PUT.name(),
+            QUERYSETS_URL,
+            null,
+            toHttpEntity(createQuerySetBody),
+            ImmutableList.of(new BasicHeader(HttpHeaders.USER_AGENT, DEFAULT_USER_AGENT))
+        );
+        return entityAsMap(response).get("query_set_id").toString();
+    }
+
+    @SneakyThrows
+    private Map<String, Object> getEvaluationResultSource(String evaluationId) {
+        Response response = makeRequest(
+            client(),
+            RestRequest.Method.GET.name(),
+            String.join("/", EVALUATION_RESULT_INDEX, "_doc", evaluationId),
+            null,
+            null,
+            ImmutableList.of(new BasicHeader(HttpHeaders.USER_AGENT, DEFAULT_USER_AGENT))
+        );
+        return (Map<String, Object>) entityAsMap(response).get("_source");
     }
 
     @SneakyThrows
