@@ -91,7 +91,7 @@ public class CoecClickModel extends ClickModel {
         TermsAggregationBuilder actionAgg = AggregationBuilders.terms("actions")
             .field("action_name")
             .subAggregation(
-                AggregationBuilders.terms("positions").field("event_attributes.position.ordinal").size(parameters.getMaxRank())
+                AggregationBuilders.terms("positions").field("event_attributes.position.ordinal").size(parameters.getMaxRank() + 1)
             );
 
         searchSourceBuilder.aggregation(actionAgg);
@@ -130,7 +130,7 @@ public class CoecClickModel extends ClickModel {
                 }
 
                 // Calculate CTR for each position
-                for (int rank = 0; rank < parameters.getMaxRank(); rank++) {
+                for (int rank = 0; rank <= parameters.getMaxRank(); rank++) {
                     long impressions = impressionCounts.getOrDefault(rank, 0L);
                     long clicks = clickCounts.getOrDefault(rank, 0L);
 
@@ -370,7 +370,7 @@ public class CoecClickModel extends ClickModel {
                 try {
                     UbiEvent event = JsonUtils.fromJson(hit.getSourceAsString(), UbiEvent.class);
                     int position = event.getEventAttributes().getPosition().getOrdinal();
-                    if (position < parameters.getMaxRank()) {
+                    if (position <= parameters.getMaxRank()) {
                         counts.merge(position, 1L, Long::sum);
                     }
                 } catch (Exception e) {
@@ -386,15 +386,11 @@ public class CoecClickModel extends ClickModel {
         }
     }
 
-    private void calculateCTR(
-        Map<Integer, Long> clickCounts,
-        Map<Integer, Long> impressionCounts,
-        ActionListener<Map<Integer, Double>> listener
-    ) {
+    void calculateCTR(Map<Integer, Long> clickCounts, Map<Integer, Long> impressionCounts, ActionListener<Map<Integer, Double>> listener) {
         try {
             Map<Integer, Double> rankAggregatedClickThrough = new HashMap<>();
 
-            for (int rank = 0; rank < parameters.getMaxRank(); rank++) {
+            for (int rank = 0; rank <= parameters.getMaxRank(); rank++) {
                 long impressions = impressionCounts.getOrDefault(rank, 0L);
                 if (impressions > 0) {
                     double ctr = (double) clickCounts.getOrDefault(rank, 0L) / impressions;
@@ -468,7 +464,7 @@ public class CoecClickModel extends ClickModel {
             // No more hits, calculate final results
             Map<Integer, Double> rankAggregatedClickThrough = new HashMap<>();
 
-            for (int rank = 0; rank < parameters.getMaxRank(); rank++) {
+            for (int rank = 0; rank <= parameters.getMaxRank(); rank++) {
                 long impressions = impressionCounts.getOrDefault(rank, 0L);
                 if (impressions > 0) {
                     double ctr = (double) clickCounts.getOrDefault(rank, 0L) / impressions;
@@ -498,7 +494,7 @@ public class CoecClickModel extends ClickModel {
                 UbiEvent event = JsonUtils.fromJson(hit.getSourceAsString(), UbiEvent.class);
                 int position = event.getEventAttributes().getPosition().getOrdinal();
 
-                if (position < parameters.getMaxRank()) {
+                if (position <= parameters.getMaxRank()) {
                     if ("click".equalsIgnoreCase(event.getActionName())) {
                         clickCounts.merge(position, 1L, Long::sum);
                     } else if ("impression".equalsIgnoreCase(event.getActionName())) {
