@@ -16,6 +16,7 @@ Inspired from [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - Run the query set, judgment and search configuration search APIs with the caller's own index permissions. A role with only the search relevance cluster permissions now gets 403 from these three APIs: also give it `indices:data/read/search` on `search-relevance-queryset`, `search-relevance-judgment` and `search-relevance-search-config`. The experiment search API accepts only query, from, size, sort, _source, track_total_hits and timeout, with core query types, and refuses other parts with 400 ([#678](https://github.com/opensearch-project/search-relevance/pull/678))
 
 ### Infrastructure
+- Add property tests for evaluation metrics ([#690](https://github.com/opensearch-project/search-relevance/pull/690))
 - Add SPDX license header checker and missing headers ([#574](https://github.com/opensearch-project/search-relevance/pull/574))
 - Attach a normalization search pipeline to the `hybrid_query_1` search configuration in `demo.sh` so evaluations using it no longer produce NDCG values above 1 from repeated unnormalized hybrid hits ([#639](https://github.com/opensearch-project/search-relevance/pull/639))
 - Rescale the ESCI demo judgments (`esci_us_judgments.json`) from 0/1/10/100 to a graded 0–3 scale so DCG@K no longer overflows and demo experiments evaluate every query ([#640](https://github.com/opensearch-project/search-relevance/pull/640))
